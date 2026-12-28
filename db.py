@@ -101,6 +101,13 @@ NEW_COLUMNS: tuple[tuple[str, str], ...] = (
     ("source_path", "TEXT"),
     ("render_version", "INTEGER DEFAULT 0"),
     ("reject_reason", "TEXT"),
+    ("structure_json", "TEXT"),
+    ("qc_json", "TEXT"),
+    ("look", "TEXT"),
+    ("look_at", "TEXT"),
+    ("look_want", "TEXT"),
+    # when the agent and photo owner agreed to show this pair on the website
+    ("proof_ok_at", "TEXT"),
     # outreach
     ("next_follow_at", "TEXT"),
 )

@@ -3,18 +3,24 @@
 ``inventory`` runs once per photo. Its list goes into the edit prompt, and
 ``judge`` must answer for every item on it, so a missing window cannot simply
 go unmentioned. A person still decides; nothing here approves a render.
+
+  python check.py --ids 2,6    check finished renders again; statuses stay as they are
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import io
+import json
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 import config
+import db
 import orclient
+import targeting
 
 ASPECT_TOLERANCE = 0.04
 BRIGHTNESS_TOLERANCE = 40
@@ -159,6 +165,11 @@ def checklist(items: list[dict[str, Any]], reply: dict[str, Any]) -> list[dict[s
         elif state not in ("same", "partly_covered"):
             unsure[group].append(f"{name} was not checked")
     names = {i["id"]: i["name"] for i in items}
+    boxes: dict[str, Any] = {}
+    for item in items:
+        part = parts.get(item["id"]) or {}
+        if part.get("state") in words and item["box"]:
+            boxes.setdefault(GROUP.get(item["kind"], "builtins"), item["box"])
     access = {a.get("id"): a for a in reply.get("access") or [] if isinstance(a, dict)}
     for item in (i for i in items if i["walk"]):
         seen = access.get(item["id"]) or {}
@@ -170,8 +181,10 @@ def checklist(items: list[dict[str, Any]], reply: dict[str, Any]) -> list[dict[s
             # A sofa out in the room hides the foot of a distant doorway without blocking it.
             if item["kind"] in ("door", "stairs") and near(item):
                 found["paths"].append(f"{front.capitalize()} blocks the {name}")
+                boxes.setdefault("paths", item["box"])
             elif near(item):
                 look["paths"].append(f"{front.capitalize()} stands in front of the {name}. Is there room to walk past?")
+                boxes.setdefault("paths", item["box"])
         elif seen.get("floor_visible") not in ("most", "half") and parts.get(item["id"], {}).get("state") not in words:
             unsure["paths"].append(f"Access to the {names[item['id']]} was not checked")
     for field, group, text in (("added_structure", "walls", "Added to the house: {}"),
@@ -194,7 +207,7 @@ def checklist(items: list[dict[str, Any]], reply: dict[str, Any]) -> list[dict[s
         state = "fail" if found[key] else "unsure" if unsure[key] else "look" if look[key] else "pass"
         if state == "pass" and key in ("windows", "doors", "stairs", "builtins") and key not in present:
             state = "none"
-        out.append({"key": key, "label": label, "state": state, "note": ". ".join((found[key] or unsure[key] or look[key])[:3])})
+        out.append({"key": key, "label": label, "state": state, "box": boxes.get(key), "note": ". ".join((found[key] or unsure[key] or look[key])[:3])})
     return out
 
 
@@ -238,3 +251,31 @@ def flag(rows: list[dict[str, str]]) -> str | None:
     if notes:
         return f"unchecked: {next((n for n in notes if n), 'look closely')}"
     return next((f"look: {r['note']}" for r in rows if r["state"] == "look"), None)
+
+
+def main() -> None:
+    """Check finished renders again. Statuses stay as they are."""
+    parser = argparse.ArgumentParser(description="Check finished renders against their original photos.")
+    parser.add_argument("--ids", required=True, help="comma-separated target ids")
+    args = parser.parse_args()
+    config.verify_startup()
+    c = db.conn()
+    for lead_id in (int(i) for i in args.ids.split(",") if i.strip()):
+        row = c.execute("SELECT * FROM targets WHERE id=?", (lead_id,)).fetchone()
+        if row is None or not row["staged_path"] or not row["source_path"]:
+            print(f"#{lead_id} has no render")
+            continue
+        source, render = (Image.open(row[k]).convert("RGB") for k in ("source_path", "staged_path"))
+        structure = targeting.loads(row["structure_json"], {})
+        if structure.get("photo") != row["stage_photo"] or not structure.get("items"):
+            structure = {"photo": row["stage_photo"], **inventory(source)}
+        rows = judge(source, render, structure)
+        c.execute("UPDATE targets SET structure_json=?, qc_json=?, qc_flag=? WHERE id=?",
+                  (json.dumps(structure), json.dumps(rows), flag(rows), lead_id))
+        c.commit()
+        print(f"#{lead_id} {row['address']}: {flag(rows) or 'passed'}")
+    c.close()
+
+
+if __name__ == "__main__":
+    main()

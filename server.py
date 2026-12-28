@@ -27,8 +27,10 @@ from urllib.parse import unquote, urlparse
 import actions
 import config
 import db
+import looks
 import orclient
 import packet
+import proof
 import targeting
 
 DIST = config.ROOT / "web" / "dist"
@@ -38,7 +40,7 @@ LEAD_FIELDS = ("id", "address", "city", "state", "zip", "price", "dom", "score",
                "broker", "email", "phone", "office_phone", "contact_ok", "contact_source", "url",
                "new_construction", "qc_flag", "sent_at", "followups", "next_follow_at", "reply_kind", "error",
                "exclude_reason", "gone_at", "last_seen", "added", "reject_reason", "property_type", "beds",
-               "baths", "sqft", "year_built")
+               "baths", "sqft", "year_built", "proof_ok_at")
 
 
 class Jobs:
@@ -62,6 +64,8 @@ class Jobs:
         self.ok: bool | None = None
         self.cancelled = False
         self.lines: collections.deque[str] = collections.deque(maxlen=200)
+        self.rendering: list[int] = []  # leads in the current single-lead render
+        self.waiting: list[int] = []    # leads to render when the current run ends
 
     def state(self) -> dict[str, Any]:
         with self.lock:
@@ -81,6 +85,32 @@ class Jobs:
             self.lines.clear()
         threading.Thread(target=self._run, args=(steps,), daemon=True).start()
         return "Started."
+
+    def render(self, lead_id: int) -> str:
+        """Render one lead now, or right after the run that is going."""
+        with self.lock:
+            if lead_id not in self.waiting:
+                self.waiting.append(lead_id)
+        return "Rendering now." if self._next() else "It renders after the current run."
+
+    def _next(self) -> bool:
+        with self.lock:
+            if self.step is not None or not self.waiting:
+                return False
+            ids, self.waiting = self.waiting, []
+        try:
+            self.start("stage", [["stage.py", "--force", "--ids", ",".join(map(str, ids))]])
+        except actions.ActionError:  # Another run started first.
+            with self.lock:
+                self.waiting = ids + self.waiting
+            return False
+        with self.lock:
+            self.rendering = ids
+        return True
+
+    def in_render(self) -> list[int]:
+        with self.lock:
+            return [*(self.rendering if self.step else []), *self.waiting]
 
     def _run(self, steps: list[list[str]]) -> None:
         env = {**os.environ, "OR_RUN_ID": f"app-{int(time.time())}", "PYTHONUNBUFFERED": "1"}
@@ -112,6 +142,10 @@ class Jobs:
             with self.lock:
                 self.step = self.process = None
                 self.ok, self.finished = ok, time.time()
+                self.rendering = []
+                if self.cancelled:
+                    self.waiting.clear()
+            self._next()
 
     def stop(self) -> str:
         with self.lock:
@@ -147,6 +181,8 @@ def summary(row: Any, held: dict[str, str], who: dict[str, str]) -> dict[str, An
         blockers=actions.blockers(row, held, who) if stage == "packet" else [],
         follow_due=bool(row["next_follow_at"] and row["next_follow_at"] <= db.now()),
     )
+    lead["checks"] = targeting.loads(row["qc_json"], [])
+    lead["look"] = looks.LOOKS[row["look"]].name if row["look"] in looks.LOOKS else None
     # Another lead for this agent is ahead, so staging waits on that conversation.
     lead["held"] = held.get(row["agent_key"]) if stage in ("stage", "packet") else None
     return lead
@@ -164,6 +200,7 @@ def get_state() -> dict[str, Any]:
                 lead["held"] = "has another listing ahead of this one"
         run, day = orclient._spend()
         return {"leads": leads, "stages": actions.STAGES, "sender": who, "job": JOBS.state(),
+                "rendering": JOBS.in_render(),
                 "report": actions.report(c),
                 "offer": {"image": config.PRICE_IMAGE, "package": config.PRICE_PACKAGE,
                           "images": config.PACKAGE_IMAGES},
@@ -180,6 +217,10 @@ def get_lead(lead_id: int) -> dict[str, Any]:
         lead["reasons"] = targeting.reasons(row, actions.agent_count(c, row))
         lead.update({k: row[k] for k in ("remarks", "mls_id", "notes", "contact_url", "contact_checked_at",
                                          "cut_from", "vision_cost", "stage_cost", "stage_photo", "replied_at")})
+        lead["rooms"] = actions.rooms(row)
+        lead["looks"] = [{"id": k, "name": v.name, "about": v.rooms.get(row["room"] or "", v.rooms["living"]),
+                          "current": k == row["look"]}
+                         for k, v in looks.LOOKS.items() if (row["tier"] or "mid") in v.tiers]
         lead["photos"] = targeting.loads(row["photos_json"], [])
         lead["empty"] = [e.get("n") for e in targeting.loads(row["triage_json"], {}).get("empty", [])
                          if e.get("room") in ("living", "bedroom", "dining", "office")]
@@ -220,21 +261,39 @@ def text(body: dict[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def recheck(lead_id: int) -> str:
+    """Look the listing up again and say whether it is still for sale."""
+    c = db.conn()
+    try:
+        before = actions.get_lead(c, lead_id)["last_seen"]
+        try:
+            subprocess.run([sys.executable, "contacts.py", "--recheck", "--ids", str(lead_id)], cwd=config.ROOT,
+                           capture_output=True, timeout=90, check=True)
+        except (subprocess.SubprocessError, OSError):
+            raise actions.ActionError("The listing site did not answer. Open the listing and check it yourself.") from None
+        row = actions.get_lead(c, lead_id)
+        if row["gone_at"]:
+            return "No longer for sale, so it left the queue."
+        if row["last_seen"] == before:
+            raise actions.ActionError("The listing could not be found automatically. Open it and check it yourself.")
+        return "Still for sale."
+    finally:
+        c.close()
+
+
 def lead_action(lead_id: int, name: str, body: dict[str, Any]) -> str:
     """Run one operator action."""
     channel = text(body, "channel") or None
     if name == "restage":
         c = db.conn()
         try:
-            message = actions.reject(c, lead_id, text(body, "reason")) if text(body, "reason") else ""
-            message = actions.requeue(c, lead_id) or message
+            message = actions.restage(c, lead_id, text(body, "reason"), text(body, "look"), text(body, "photo"))
             ready = actions.get_lead(c, lead_id)["status"] == "ready"
         finally:
             c.close()
-        if ready and not JOBS.state()["running"]:
-            JOBS.start("stage", [["stage.py", "--force", "--ids", str(lead_id)]])
-            message += " Rendering now."
-        return message
+        return f"{message} {JOBS.render(lead_id)}" if ready else message
+    if name == "recheck":
+        return recheck(lead_id)
     if name == "extra":
         numbers = [n for n in body.get("photos") or [] if isinstance(n, int)]
         if not numbers or len(numbers) > 10:
@@ -255,7 +314,10 @@ def lead_action(lead_id: int, name: str, body: dict[str, Any]) -> str:
     handlers = {
         "contact": lambda c: actions.save_contact(
             c, lead_id, *(text(body, k) for k in ("agent", "broker", "email", "phone"))),
-        "approve": lambda c: actions.approve(c, lead_id),
+        "approve": lambda c: actions.approve(c, lead_id, body.get("anyway") is True),
+        "reject": lambda c: actions.reject(c, lead_id, text(body, "reason")),
+        "active": lambda c: actions.confirm_active(c, lead_id),
+        "proof": lambda c: actions.set_proof(c, lead_id, body.get("allowed") is True),
         "unapprove": lambda c: actions.unapprove(c, lead_id),
         "drop": lambda c: actions.drop(c, lead_id),
         "sent": lambda c: actions.log_sent(c, lead_id, channel),
@@ -345,6 +407,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(get_state())
         if match := re.fullmatch(r"/api/leads/(\d+)", path):
             return self.json(get_lead(int(match[1])))
+        if path == "/site/proof.json":
+            c = db.conn()
+            try:
+                return self.json(proof.preview(c))
+            finally:
+                c.close()
         if path.startswith("/api/"):
             return self.json({"error": "Not found"}, 404)
         if path.startswith("/files/"):

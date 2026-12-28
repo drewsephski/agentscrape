@@ -14,8 +14,10 @@ import re
 import sqlite3
 from typing import Any
 
+import check
 import config
 import db
+import looks
 import packet
 import targeting
 
@@ -192,12 +194,16 @@ def save_contact(c: sqlite3.Connection, lead_id: int, agent: str = "", broker: s
 
 # --- review -------------------------------------------------------------------
 
-def approve(c: sqlite3.Connection, lead_id: int) -> str:
+def approve(c: sqlite3.Connection, lead_id: int, anyway: bool = False) -> str:
+    """Approve a render. One that failed the check needs a second, explicit yes."""
     row = get_lead(c, lead_id)
     if row["status"] != "staged":
         raise ActionError(f"#{lead_id} has no staged image waiting for review.")
     if not row["staged_path"] or not pathlib.Path(row["staged_path"]).exists():
         raise ActionError("The staged image file is missing. Stage it again.")
+    failed = check.failures(targeting.loads(row["qc_json"], []))
+    if failed and not anyway:
+        raise ActionError(f"The check found a problem: {failed[0]['note']}. Approve again if you looked and it is fine.")
     update(c, lead_id, status="approved", reject_reason=None)
     c.commit()
     return "Approved."
@@ -221,12 +227,73 @@ def reject(c: sqlite3.Connection, lead_id: int, reason: str) -> str:
     return "Rejected."
 
 
+def rooms(row: sqlite3.Row) -> list[dict[str, Any]]:
+    """Return the other empty rooms of this listing that could be staged instead."""
+    photos = targeting.loads(row["photos_json"], [])
+    found = {x["url"]: {"n": x.get("n"), "url": x["url"], "room": x["payload"]["room"]}
+             for x in targeting.loads(row["candidates_json"], [])}
+    for item in targeting.loads(row["triage_json"], {}).get("empty", []):
+        number = item.get("n")
+        if isinstance(number, int) and 1 <= number <= len(photos) and item.get("room") in looks.LOOKS["clay"].rooms:
+            found.setdefault(photos[number - 1], {"n": number, "url": photos[number - 1], "room": item["room"]})
+    found.pop(row["stage_photo"], None)
+    return list(found.values())
+
+
+def restage(c: sqlite3.Connection, lead_id: int, reason: str = "", look: str = "", photo: str = "") -> str:
+    """Queue one new render: same room, a different furniture look, or another photo."""
+    row = get_lead(c, lead_id)
+    if row["status"] not in ("staged", "approved", "rejected", "stage_failed", "ready"):
+        raise ActionError(f"#{lead_id} cannot be staged again now.")
+    if look and look not in looks.LOOKS:
+        raise ActionError("That furniture look does not exist.")
+    fields: dict[str, Any] = {"look_want": look or None}
+    message = "Queued for another render."
+    if photo:
+        if photo not in {r["url"] for r in rooms(row)}:
+            raise ActionError("That photo is not one of the empty rooms.")
+        known = next((x["payload"] for x in targeting.loads(row["candidates_json"], []) if x["url"] == photo), None)
+        fields.update(stage_photo=photo, vision_json=json.dumps(known) if known else None)
+        if known:
+            fields.update(room=known["room"], light=known["light"])
+        reason, message = "", "Queued with the photo you picked."
+    elif look:
+        reason, message = "", f"Queued with {looks.LOOKS[look].name.lower()}."
+    if reason:
+        one_of(reason, REJECT_REASONS, "Reason")
+    if reason == "photo":  # Legacy path: move on to the next-best room by itself.
+        update(c, lead_id, status="rejected", reject_reason=reason)
+        return requeue(c, lead_id)
+    fields.update(status="ready", stage_attempts=0, error=None, reject_reason=reason or None)
+    update(c, lead_id, **fields)
+    c.commit()
+    return message
+
+
+def confirm_active(c: sqlite3.Connection, lead_id: int) -> str:
+    """Record that a person opened the listing and saw it is still for sale."""
+    get_lead(c, lead_id)
+    update(c, lead_id, last_seen=db.now(), gone_at=None)
+    c.commit()
+    return "Marked as still active."
+
+
+def set_proof(c: sqlite3.Connection, lead_id: int, allowed: bool) -> str:
+    """Record whether this before/after may appear on the public page."""
+    row = get_lead(c, lead_id)
+    if allowed and row["status"] not in ("approved", "sent", "replied", "won"):
+        raise ActionError("Approve the staged photo first.")
+    update(c, lead_id, proof_ok_at=db.now() if allowed else None)
+    c.commit()
+    return "Allowed on the website." if allowed else "Kept off the website."
+
+
 def requeue(c: sqlite3.Connection, lead_id: int) -> str:
     """Send one reject back for a new render, or on to its next-best room."""
     row = get_lead(c, lead_id)
     if row["status"] not in ("rejected", "stage_failed"):
         raise ActionError(f"#{lead_id} is not waiting to be staged again.")
-    fields: dict[str, Any] = {"status": "ready", "stage_attempts": 0, "qc_flag": None}
+    fields: dict[str, Any] = {"status": "ready", "stage_attempts": 0}
     message = "Queued for another render."
     if row["reject_reason"] == "photo":
         left = [x for x in targeting.loads(row["candidates_json"], []) if x["url"] != row["stage_photo"]]

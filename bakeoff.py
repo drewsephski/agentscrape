@@ -18,8 +18,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import check
 import config
 import db
+import looks
 import orclient
 import stage
 
@@ -42,8 +44,10 @@ def render(row: Any, model: str) -> dict[str, Any]:
     out: dict[str, Any] = {"lead": row["id"], "model": model, "cost": 0.0}
     try:
         source = stage.fetch_source(row["stage_photo"])
+        structure = check.inventory(source)
+        look = row["look"] or looks.choose(row["tier"], looks.BRIGHT, [], row["id"])
         data = stage.generate_staged(
-            stage.prompt(stage.load_vision(row), row["tier"]), row["stage_photo"], source, model, 7)
+            stage.prompt(stage.load_vision(row), row["tier"], look, structure), row["stage_photo"], source, model, 7)
         out["cost"] = orclient.last_cost()
         image = stage.decode_image(data)
         path = FOLDER / f"{row['id']}_{model.split('/')[-1]}.jpg"

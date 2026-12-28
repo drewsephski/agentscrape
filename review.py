@@ -181,7 +181,7 @@ def review_loop(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> tuple[int,
         if key == "a":
             try:
                 if row["status"] == "staged":
-                    actions.approve(conn, row["id"])
+                    actions.approve(conn, row["id"], anyway=True)
                 approved += 1
             except actions.ActionError as exc:
                 print(f"  {exc}")

@@ -47,10 +47,14 @@ CONCURRENCY: int = int(os.getenv("CONCURRENCY", "4"))
 
 # --- models -------------------------------------------------------------------
 VISION_MODEL: str = os.getenv("VISION_MODEL", "qwen/qwen3-vl-30b-a3b-instruct")
-# The before/after check. Tested on 11 hand-labelled renders: smaller models missed
-# a removed staircase and a removed built-in. Costs about 1 cent an image.
+# Lists the fixed parts of a room and checks each render against the list (check.py).
+# About 2 cents a render. Smaller models missed removed stairs and built-ins.
 QC_MODEL: str = os.getenv("QC_MODEL", "anthropic/claude-sonnet-5.6")
-STAGE_MODEL: str = os.getenv("STAGE_MODEL", "black-forest-labs/flux-3-1-image")
+# Chosen with bakeoff.py on 7 rooms (Dec 2026). Kept the house intact: Nano Banana 3 6/7,
+# Muse 2 5/7, GPT Image 2.6 3/7, FLUX 3.1 1/7. Cost per accepted render: $0.08 against $0.32 for FLUX.
+STAGE_MODEL: str = os.getenv("STAGE_MODEL", "google/gemini-nano-banana-3")
+# Used only when STAGE_MODEL does not answer. Set it empty to turn the fallback off.
+STAGE_FALLBACK: str = os.getenv("STAGE_FALLBACK", "black-forest-labs/flux-3-1-image")
 STAGE_RESOLUTION: str = os.getenv("STAGE_RESOLUTION", "2K")
 
 # --- targeting ----------------------------------------------------------------

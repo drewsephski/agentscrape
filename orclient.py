@@ -431,6 +431,11 @@ def last_cost() -> float:
     return float(getattr(_tls, "cost", 0.0) or 0.0)
 
 
+def clear_cost() -> None:
+    """Forget the last cost, so a call that never bills is not counted twice."""
+    _tls.cost = 0.0
+
+
 def _cap_message() -> str | None:
     run, day = _spend()
     budget, cap = _limit("OR_RUN_BUDGET", "3"), _limit("OR_SPEND_CAP", "10")

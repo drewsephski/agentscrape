@@ -8,13 +8,14 @@
   python stage.py --force
 
 Only leads with a usable agent contact are staged, one per agent, best score
-first. Each render gets a before/after check and one retry with the reason.
+first. The fixed parts of each room are listed before the edit and checked
+after it. A failed check gets one retry that names the problem, then waits for a
+person. Nothing here approves a render.
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import io
 import json
 import pathlib
@@ -22,58 +23,34 @@ import random
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
+from typing import Any, Iterator
 
 import requests
 from PIL import Image, ImageStat
 
+import check
 import config
 import db
+import looks
 import orclient
 import targeting
 import vision as vision_stage
 
-FURN = {
-    "living": "a clean-lined neutral sofa, one accent chair, a wood coffee table, a large low-pile area rug "
-              "under the seating, a slim floor lamp, one simple framed artwork, one leafy potted plant",
-    "bedroom": "a queen bed with an upholstered headboard, crisp white and soft neutral bedding, two matching "
-               "nightstands with small lamps, a large area rug partly under the bed, one framed artwork",
-    "dining": "a wood dining table with chairs sized to the space, a low centerpiece, a flat-weave rug under the table",
-    "office": "a simple wood desk, a comfortable desk chair, a low bookshelf with a few books, a small rug, one plant",
-}
 TIER_STYLE = {
-    "budget": "Fresh, simple, modern furniture in light neutrals. New-looking and affordable, never worn.",
-    "mid": "Current transitional furniture in warm neutrals with natural wood and one muted accent color.",
-    "luxury": "Tailored designer furniture with refined materials, generous scale and restrained styling.",
+    "budget": "simple, new-looking, affordable pieces, never worn",
+    "mid": "current, well-made pieces at a comfortable middle price",
+    "luxury": "tailored designer pieces with refined materials and generous scale",
 }
 REJECT_HINTS = {
     "scale": "the furniture was the wrong size for the room; match it to the doors, windows and ceiling height",
-    "structure": "the room itself was changed; keep every wall, window, door, floor and fixture exactly as in the photo",
-    "style": "the furniture looked dated, cheap or artificial; use cleaner, more current pieces with realistic shadows",
+    "structure": "part of the house was changed or blocked; keep every listed part visible and exactly as in the photo, "
+                 "hang nothing on the walls and use fewer pieces",
+    "style": "the furniture did not suit the home; use the pieces described here with realistic shadows",
 }
-
-QC_SYS = """You check virtual staging for a real-estate agent. Image 1 is the original empty room. Image 2 is the same photo
-with furniture added. Adding furniture, rugs, lamps, art and plants is expected. Changing the house is not: that would
-misrepresent the property. Go through image 1 from left to right and compare each fixed part with the same spot in image 2:
-every built-in shelf or cabinet unit (count them), staircase or steps, door, sliding door, doorway or hall opening, window,
-fireplace, island, column, half wall, wall corner, ceiling fan and hanging light. Ignore outlets, switches, wall plates,
-vents and recessed lights. Reply with JSON only:
-{"fixed":[{"item":"<name and position>","state":"same|covered|gone|changed","path":"clear|blocked|na"}],
- "same_room":true|false,"scale_ok":true|false,"realistic":true|false,"furnished":true|false,
- "problem":"<most serious problem in under 15 words, or none>"}
-state: gone means plain wall, art or something else is now in that spot. covered means furniture stands in front and hides it.
-changed means its shape, size, position, color or material is different.
-path applies to doors, sliding doors, doorways, stairs and fireplaces: blocked means a sofa, chair, table or plant stands
-directly in front of it or on it, so a person could not walk straight through. Otherwise na.
-scale_ok: furniture size is believable next to the doors and windows.
-realistic: nothing floats, warps or intersects, shadows match the room's light, and no art hangs over a window or opening."""
 
 MAX_ATTEMPTS = 3
 TRIES_PER_RUN = 2
 DEFAULT_LIMIT = 12
-ASPECT_TOLERANCE = 0.04
-BRIGHTNESS_TOLERANCE = 40
-UNIFORM_STDDEV = 8.0
 FALLBACK_RATIOS = (
     "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1",
     "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21",
@@ -82,21 +59,26 @@ FALLBACK_RATIOS = (
 _thread = threading.local()
 _print_lock = threading.Lock()
 _conn_lock = threading.Lock()
+_look_lock = threading.Lock()
 _open_conns: list[sqlite3.Connection] = []
 
 
-def prompt(d: dict[str, Any], tier: str, fix: str | None = None) -> str:
+def prompt(d: dict[str, Any], tier: str, look: str, structure: dict[str, Any], fix: str | None = None) -> str:
     """Build the edit prompt. ``fix`` says what went wrong last time."""
-    text = f"""Edit this photo of an empty {d['room']} by adding furniture only. Everything already in the photo stays exactly as it is.
-KEEP UNCHANGED: camera position, lens, framing and crop; every window, door, opening, wall, ceiling line, baseboard, light fixture, outlet, built-in and view outside. Walls: {d['walls']}. Floor: {d['floor']}. Windows: {d.get('window', 'as shown')}. Doors: {d.get('door', 'as shown')}.
-ADD: {FURN.get(d['room'], FURN['living'])}. Leave out any piece that does not fit comfortably.
-STYLE: {TIER_STYLE.get(tier, TIER_STYLE['mid'])}
-PLACEMENT: true-to-life scale against the doors and windows. Furniture rests flat on the floor in correct perspective. Keep doorways, closets, stairs, fireplaces and walking paths clear. Leave open floor visible so the room feels spacious.
-NEVER replace or cover a built-in shelf, cabinet, staircase, column, half wall or wall corner with plain wall, art or furniture. Hang art only on wall that is already bare.
+    parts = looks.describe(look, d["room"], None if fix else structure.get("art_wall"))
+    names = [i["name"] for i in structure.get("items") or []]
+    clear = [i["name"] for i in structure.get("items") or [] if i["walk"]]
+    text = f"""Edit this photo of an empty {d['room']} by adding furniture only. The house stays exactly as photographed.
+KEEP UNCHANGED: camera position, lens, framing and crop; every window, door, opening, wall, wall corner, ceiling line, baseboard, light fixture, outlet, built-in and view outside. Walls: {d['walls']}. Floor: {d['floor']}.
+THESE MUST ALL STILL BE VISIBLE, in the same place, size and shape: {'; '.join(names) or 'everything built into the room'}.
+ADD: {parts['pieces']}, {parts['rug']}, one leafy plant. Use {parts['wood']} for the wood, a clear step lighter or darker than the floor. Leave out any piece that does not fit comfortably.
+STYLE: {TIER_STYLE.get(tier, TIER_STYLE['mid'])}.
+WALLS: {parts['art']}
+PLACEMENT: {structure.get('seating') or 'group the furniture on the largest open floor area'}. Float the furniture on the rug instead of pushing it against windows or openings. True-to-life scale against the doors and windows, flat on the floor in correct perspective. Leave open floor in front of {'; '.join(clear) or 'every door, opening and stair'}.
 LIGHT: {d['light']}. Match its direction, softness and color temperature, with natural contact shadows.
-RESULT: a sharp, current, professional MLS listing photo that a buyer would believe."""
+RESULT: a sharp, professional listing photo in which only furniture was added."""
     if fix:
-        text += f"\nFIX FROM THE LAST ATTEMPT: {fix}."
+        text += f"\nTHE LAST ATTEMPT FAILED: {fix}. Correct this first."
     return text
 
 
@@ -201,40 +183,6 @@ def fetch_source(url: str) -> Image.Image:
     return decode_image(response.content)
 
 
-def data_url(image: Image.Image, width: int = 1280) -> str:
-    """Encode an image as a JPEG data URL for the vision check."""
-    copy = image.copy()
-    copy.thumbnail((width, width))
-    out = io.BytesIO()
-    copy.save(out, "JPEG", quality=88)
-    return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
-
-
-def compare(source: Image.Image, render: Image.Image) -> str | None:
-    """Ask a vision model whether the edit is honest and believable.
-
-    Returns the problem, or None when it passes. A failed check is reported as
-    a flag so a person looks closely; it never counts as a pass.
-    """
-    try:
-        reply = orclient.describe(
-            [data_url(source), data_url(render)], QC_SYS, "Compare the two images.",
-            response_format="json_object", model=config.QC_MODEL,
-        )
-    except orclient.OpenRouterError as exc:
-        return f"unchecked: {str(exc)[:80]}"
-    fixed = [f for f in reply.get("fixed") or [] if isinstance(f, dict)]
-    if not fixed:
-        return "unchecked: the check listed no fixed parts"
-    failed = [f"{f.get('item')} {f['state']}" for f in fixed if f.get("state") in ("gone", "changed")]
-    failed += [f"{f.get('item')} blocked" for f in fixed if f.get("path") == "blocked"]
-    failed += [label for name, label in (
-        ("same_room", "different room"), ("scale_ok", "furniture scale"),
-        ("realistic", "not realistic"), ("furnished", "not furnished"),
-    ) if reply.get(name) is not True]
-    return "; ".join(failed[:4]) or None
-
-
 def parse_ratio(value: str) -> float | None:
     """Parse ``W:H`` into a float, or None if the token is unusable."""
     if ":" not in value:
@@ -306,32 +254,52 @@ def generate_staged(
     raise RuntimeError("generate failed without an error")
 
 
-def qc_flag_for(source: Image.Image, render: Image.Image) -> str | None:
-    """Return a QC failure reason, or None if the render passes."""
-    sw, sh = source.size
-    rw, rh = render.size
-    if sw <= 0 or sh <= 0 or rw <= 0 or rh <= 0:
-        return "source or render has invalid dimensions"
-    source_ratio = sw / sh
-    render_ratio = rw / rh
-    if abs(render_ratio - source_ratio) / source_ratio > ASPECT_TOLERANCE:
-        return (
-            f"aspect ratio {render_ratio:.4f} differs from source "
-            f"{source_ratio:.4f} by more than {ASPECT_TOLERANCE:.0%}"
-        )
+def render_once(
+    text: str, photo: str, source: Image.Image, model: str, seed: int,
+) -> tuple[Image.Image, str]:
+    """Render with ``model``, or with the fallback model when it is unavailable.
 
-    source_mean = ImageStat.Stat(source.convert("L")).mean[0]
-    render_mean = ImageStat.Stat(render.convert("L")).mean[0]
-    if abs(render_mean - source_mean) > BRIGHTNESS_TOLERANCE:
-        return (
-            f"mean brightness {render_mean:.1f} differs from source "
-            f"{source_mean:.1f} by more than {BRIGHTNESS_TOLERANCE}"
-        )
+    Returns the image and the model that made it.
+    """
+    try:
+        return decode_image(generate_staged(text, photo, source, model, seed)), model
+    except orclient.SpendCapExceeded:
+        raise
+    except orclient.OpenRouterError as exc:
+        spare = config.STAGE_FALLBACK
+        if not spare or spare == model or exc.status == 401:
+            raise
+        log_line(f"{model} did not answer ({exc.status}); using {spare}")
+        return decode_image(generate_staged(text, photo, source, spare, seed)), spare
 
-    render_std = ImageStat.Stat(render.convert("L")).stddev[0]
-    if render_std < UNIFORM_STDDEV:
-        return f"render is near-uniform (stddev {render_std:.2f})"
-    return None
+
+def fix_for(rows: list[dict[str, str]]) -> str:
+    """Turn failed checks into one instruction for the retry."""
+    return "; ".join(r["note"].rstrip(".") for r in check.failures(rows))[:600]
+
+
+def stage_photo(
+    payload: dict[str, Any], tier: str, look: str, structure: dict[str, Any], photo: str,
+    source: Image.Image, model: str, seed: int | None, fix: str | None, name: str = "",
+) -> Iterator[dict[str, Any]]:
+    """Yield each render with its checklist. Stops after a pass or one retry."""
+    for attempt in range(TRIES_PER_RUN):
+        used_seed = seed if seed is not None else random.randint(0, 2**31 - 1)
+        try:
+            image, made_by = render_once(prompt(payload, tier, look, structure, fix), photo, source, model, used_seed)
+        except orclient.OpenRouterError:
+            if attempt == 0:
+                raise
+            return  # Keep the first render for a person to judge.
+        cost = orclient.last_cost()
+        orclient.clear_cost()  # The check may fail before it is billed.
+        rows = check.judge(source, image, structure)
+        cost += orclient.last_cost()
+        yield {"image": image, "rows": rows, "model": made_by, "seed": used_seed, "cost": cost}
+        if not check.failures(rows):
+            return
+        fix = fix_for(rows)
+        log_line(f"{name} try {attempt + 1} failed the check: {fix}")
 
 
 def select_rows(conn: sqlite3.Connection, args: argparse.Namespace) -> list[sqlite3.Row]:
@@ -375,6 +343,20 @@ def mark_failure(conn: sqlite3.Connection, row_id: int, attempts: int, error: st
     conn.commit()
 
 
+def pick_look(conn: sqlite3.Connection, row: sqlite3.Row, source: Image.Image, structure: dict[str, Any]) -> str:
+    """Use the look the operator asked for, or choose one, and save it with the room's fixed parts."""
+    with _look_lock:  # Workers must see each other's picks.
+        look = row["look_want"]
+        if look not in looks.LOOKS:
+            light = ImageStat.Stat(source.convert("L")).mean[0]
+            avoid = row["look"] if row["reject_reason"] == "style" else None
+            look = looks.choose(row["tier"], light, looks.recent(conn, row["id"]), row["id"], avoid)
+        conn.execute("UPDATE targets SET look=?, look_at=datetime('now'), look_want=NULL, structure_json=? WHERE id=?",
+                     (look, json.dumps(structure), row["id"]))
+        conn.commit()
+        return look
+
+
 def process_row(
     row: sqlite3.Row,
     model: str,
@@ -402,42 +384,50 @@ def process_row(
         photo = row["stage_photo"]
         if not photo:
             raise ValueError("missing stage_photo; run vision.py --force --ids for this row")
-        vision = load_vision(row)
         source = fetch_source(photo)
         source_path = pathlib.Path(config.OUT) / f"{row['id']}_before.jpg"
         source.save(source_path, quality=92)
-        fix = REJECT_HINTS.get(row["reject_reason"] or "")
-        for attempt in range(TRIES_PER_RUN):
-            used_seed = seed if seed is not None else random.randint(0, 2**31 - 1)
-            try:
-                image_bytes = generate_staged(
-                    prompt(vision, row["tier"], fix), photo, source, model, used_seed)
-            except orclient.OpenRouterError:
-                if attempt == 0:
-                    raise
-                break  # Keep the flagged first render for a person to judge.
+        if row["vision_json"]:
+            payload = load_vision(row)
+        else:  # A person picked this photo, so nobody has described it yet.
+            payload, cost, error = vision_stage.classify_row(photo)
+            problem = error if payload is None else vision_stage.skip_reason(payload)
+            if payload is None or problem:
+                raise ValueError(f"that photo cannot be staged: {problem}")
+            conn.execute("UPDATE targets SET vision_json=?, room=?, light=? WHERE id=?",
+                         (json.dumps(payload), payload["room"], payload["light"], row["id"]))
+            conn.commit()
+        structure = targeting.loads(row["structure_json"], {})
+        if structure.get("photo") != photo or not structure.get("items"):
+            structure = {"photo": photo, **check.inventory(source)}
             cost += orclient.last_cost()
-            render = decode_image(image_bytes)
+        look = pick_look(conn, row, source, structure)
+        # A new photo or a new look starts fresh; the old problem no longer applies.
+        fix = REJECT_HINTS.get(row["reject_reason"] or "")
+        if row["reject_reason"] == "structure" and row["qc_flag"]:
+            fix = f"{fix}. {row['qc_flag']}"
+        fewest = None
+        for shot in stage_photo(payload, row["tier"], look, structure, photo, source, model, seed, fix, f"#{row['id']}"):
+            cost += shot["cost"]
             version += 1
             path = output_path(row["id"], version)
-            path.write_bytes(image_bytes)
-            flag = qc_flag_for(source, render)
-            if flag is None:
-                flag = compare(source, render)
-                cost += orclient.last_cost()
+            shot["image"].save(path, "JPEG", quality=94)
+            flag, misses = check.flag(shot["rows"]), len(check.failures(shot["rows"]))
+            if fewest is not None and misses > fewest:
+                conn.execute("UPDATE targets SET stage_cost=COALESCE(?,0)+?, render_version=? WHERE id=?",
+                             (row["stage_cost"], cost, version, row["id"]))
+                conn.commit()
+                continue  # The retry came out worse, so the first render stays up for review.
+            fewest = misses
             conn.execute(
                 """UPDATE targets SET status='staged', staged_path=?, source_path=?, stage_model=?,
                    stage_seed=?, stage_cost=COALESCE(?,0)+?, stage_attempts=?, render_version=?,
-                   qc_flag=?, error=NULL WHERE id=?""",
-                (str(path), str(source_path), model, used_seed, row["stage_cost"], cost,
-                 attempts, version, flag, row["id"]),
+                   qc_flag=?, qc_json=?, error=NULL WHERE id=?""",
+                (str(path), str(source_path), shot["model"], shot["seed"], row["stage_cost"], cost,
+                 attempts, version, flag, json.dumps(shot["rows"]), row["id"]),
             )
             conn.commit()
             result.update(outcome="staged", path=str(path), qc_flag=flag, cost=cost)
-            if flag is None or flag.startswith("unchecked"):
-                break
-            log_line(f"{row['id']} v{version} failed check: {flag}")
-            fix = flag
         return result
     except orclient.SpendCapExceeded as exc:
         stop.set()
@@ -478,20 +468,18 @@ def stage_extras(spec: str, model: str) -> None:
             base = pathlib.Path(config.OUT) / f"{row['id']}_x{count + 1}"
             before, after = f"{base}_before.jpg", f"{base}.jpg"
             source.save(before, quality=92)
-            flag = fix = None
-            for _ in range(TRIES_PER_RUN):
-                data = generate_staged(prompt(payload, row["tier"], fix), url, source, model,
-                                       random.randint(0, 2**31 - 1))
-                cost += orclient.last_cost()
-                pathlib.Path(after).write_bytes(data)
-                render = decode_image(data)
-                flag = qc_flag_for(source, render)
-                if flag is None:
-                    flag = compare(source, render)
-                    cost += orclient.last_cost()
-                if flag is None or flag.startswith("unchecked"):
-                    break
-                fix = flag
+            structure = check.inventory(source)
+            cost += orclient.last_cost()
+            # The rest of the house matches the room the agent already liked.
+            look = row["look"] if row["look"] in looks.LOOKS else looks.choose(
+                row["tier"], ImageStat.Stat(source.convert("L")).mean[0], [], row["id"])
+            flag, fewest = None, None
+            for shot in stage_photo(payload, row["tier"], look, structure, url, source, model, None, None, f"photo {number}"):
+                cost += shot["cost"]
+                misses = len(check.failures(shot["rows"]))
+                if fewest is None or misses <= fewest:
+                    fewest, flag = misses, check.flag(shot["rows"])
+                    shot["image"].save(after, "JPEG", quality=94)
             conn.execute(
                 """INSERT INTO extras(target_id, photo_url, room, before_path, staged_path, qc_flag, cost, created_at)
                    VALUES (?,?,?,?,?,?,?,?)""",
