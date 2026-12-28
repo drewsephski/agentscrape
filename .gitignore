@@ -1,5 +1,6 @@
 # Secrets
 .env
+.mail.json
 .env.*
 !.env.example
 

@@ -32,7 +32,6 @@ import mailer
 import orclient
 import packet
 import proof
-import send
 import targeting
 
 DIST = config.ROOT / "web" / "dist"
@@ -207,8 +206,7 @@ def get_state() -> dict[str, Any]:
                 "report": actions.report(c),
                 "offer": {"image": config.PRICE_IMAGE, "package": config.PRICE_PACKAGE,
                           "images": config.PACKAGE_IMAGES},
-                "spend": {"day": round(day, 4), "cap": config.OR_SPEND_CAP, "budget": config.OR_RUN_BUDGET},
-                "smtp": send.smtp_ready()}
+                "spend": {"day": round(day, 4), "cap": config.OR_SPEND_CAP, "budget": config.OR_RUN_BUDGET}}
     finally:
         c.close()
 
@@ -298,14 +296,6 @@ def lead_action(lead_id: int, name: str, body: dict[str, Any]) -> str:
         return f"{message} {JOBS.render(lead_id)}" if ready else message
     if name == "recheck":
         return recheck(lead_id)
-    if name == "send":
-        if JOBS.state()["running"]:
-            raise actions.ActionError("Wait for the current run to finish.")
-        c = db.conn()
-        try:
-            return send.send_one(c, lead_id)
-        finally:
-            c.close()
     if name == "extra":
         numbers = [n for n in body.get("photos") or [] if isinstance(n, int)]
         if not numbers or len(numbers) > 10:

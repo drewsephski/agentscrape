@@ -16,7 +16,7 @@ import sqlite3
 import ssl
 import threading
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid
+from email.utils import formataddr, make_msgid, parseaddr
 from typing import Any
 
 import actions
@@ -32,10 +32,16 @@ _lock = threading.Lock()  # One send at a time, so a double click cannot mail an
 
 
 def login() -> dict[str, Any] | None:
+    """The mailbox connected in the app, else the SMTP_* settings in ``.env``, else None."""
     try:
         return json.loads(LOGIN.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        pass
+    address = parseaddr(config.SMTP_FROM)[1]
+    if not (config.SMTP_HOST and config.SMTP_PASS and targeting.valid_email(address)):
         return None
+    return {"address": address, "user": config.SMTP_USER or address, "password": config.SMTP_PASS,
+            "host": config.SMTP_HOST, "port": config.SMTP_PORT}
 
 
 def _open(who: dict[str, Any]) -> smtplib.SMTP:
@@ -46,7 +52,7 @@ def _open(who: dict[str, Any]) -> smtplib.SMTP:
         server = smtplib.SMTP(who["host"], who["port"], timeout=TIMEOUT)
         server.starttls(context=context)
     try:
-        server.login(who["address"], who["password"])
+        server.login(who.get("user") or who["address"], who["password"])
     except BaseException:
         server.close()
         raise
@@ -88,7 +94,7 @@ def sent_today(c: sqlite3.Connection) -> int:
 
 def state(c: sqlite3.Connection) -> dict[str, Any]:
     who = login()
-    return {"address": who["address"] if who else None, "today": sent_today(c), "cap": DAILY_CAP}
+    return {"address": who["address"] if who else None, "saved": LOGIN.exists(), "today": sent_today(c), "cap": DAILY_CAP}
 
 
 def compose(row: sqlite3.Row, sender: dict[str, str], who: dict[str, Any], to: str, subject: str, body: str,
@@ -169,7 +175,7 @@ def send(c: sqlite3.Connection, lead_id: int, subject: str = "", body: str = "",
             subject = f"Re: {first['subject'] if first else pitch_subject}"
         message = compose(row, sender, who, who["address"] if test else row["email"],
                           subject.strip() or pitch_subject, body.strip() or (drafts["follow_up"] if follow else pitch),
-                          image, first["message_id"] if follow and first else None)
+                          image, (first["message_id"] if first else row["message_id"]) if follow else None)
         if test:
             message.replace_header("Subject", f"[Test] {message['Subject']}")
         _deliver(who, message)
@@ -178,5 +184,8 @@ def send(c: sqlite3.Connection, lead_id: int, subject: str = "", body: str = "",
         c.execute("INSERT INTO mails(target_id, at, kind, recipient, subject, message_id) VALUES (?,?,?,?,?,?)",
                   (lead_id, db.now(), "follow" if follow else "sent", row["email"], message["Subject"], message["Message-ID"]))
         c.commit()
-        (actions.log_follow if follow else actions.log_sent)(c, lead_id, "email")
+        if follow:
+            actions.log_follow(c, lead_id, "email")
+        else:
+            actions.log_sent(c, lead_id, "email", message_id=message["Message-ID"])
         return f"{'Follow-up sent' if follow else 'Sent'} to {row['email']}."

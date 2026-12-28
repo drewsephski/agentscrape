@@ -1,6 +1,6 @@
 import { Copy, ExternalLink, FolderOpen, Mail, MoreHorizontal } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { type Act, copy, day, getLead, type LeadDetail, money, STAGE_NAMES } from "./api";
+import { type Act, copy, day, getLead, type LeadDetail, money, STAGE_NAMES, type State } from "./api";
 import { Compare } from "./Compare";
 import { Button, cn, Input, Menu, Panel, Select, Tabs } from "./ui";
 
@@ -31,7 +31,9 @@ export function ContactForm({ lead, act, onDone }: { lead: Pick<LeadDetail, "id"
   );
 }
 
-function Packet({ lead, act, smtp, jobRunning }: { lead: LeadDetail; act: Act; smtp: boolean; jobRunning: boolean }) {
+function Packet({ lead, act, mailbox }: { lead: LeadDetail; act: Act; mailbox: State["mail"] }) {
+  const [sending, setSending] = useState(false);
+  const [sure, setSure] = useState(false);
   const packet = lead.packet!;
   type Draft = keyof typeof packet.drafts;
   const following = lead.stage === "outreach" || lead.stage === "followup";
@@ -58,15 +60,21 @@ function Packet({ lead, act, smtp, jobRunning }: { lead: LeadDetail; act: Act; s
         {lead.email && draft !== "text" && <Button look="line" asChild><a href={mail}><Mail /> Open in mail</a></Button>}
         <Button look="line" onClick={() => act(`/api/leads/${lead.id}/open`)}><FolderOpen /> Open image folder</Button>
       </div>
-      <p className="mt-3 text-[15px] text-soft">Attach before-after.jpg from the folder, send it yourself, then log it here.</p>
+      <p className="mt-3 text-[15px] text-soft">Sending it another way? Attach before-after.jpg from the folder, then log it here.</p>
+      {mailbox.address && lead.email && (lead.stage === "packet" || (following && (lead.followups ?? 0) < 2)) && (
+        <Button className="mt-4" disabled={sending || (lead.stage === "packet" && lead.blockers.length > 0)} onClick={async () => {
+          if (!sure) return setSure(true);
+          setSending(true);
+          await act(`/api/leads/${lead.id}/send`);
+          setSending(false);
+          setSure(false);
+        }}><Mail /> {sending ? "Sending" : sure ? `Yes, send to ${lead.email}` : following ? "Email the follow-up" : "Email this packet"}</Button>
+      )}
       {(lead.stage === "packet" || following) && (
         <div className="mt-4 flex flex-wrap items-end gap-2">
           <Select label="Sent by" value={channel} onChange={setChannel} className="w-36" options={[{ value: "email", label: "Email" }, { value: "text", label: "Text" }]} />
           {lead.stage === "packet"
             ? <>
-                {smtp && channel === "email" && (
-                  <Button disabled={lead.blockers.length > 0 || jobRunning} onClick={() => act(`/api/leads/${lead.id}/send`)}>Send</Button>
-                )}
                 <Button look="lamp" disabled={lead.blockers.length > 0} onClick={() => act(`/api/leads/${lead.id}/sent`, { channel })}>Log as sent</Button>
               </>
             : <Button look="lamp" disabled={(lead.followups ?? 0) >= 2} onClick={() => act(`/api/leads/${lead.id}/follow`, { channel })}>Log follow-up</Button>}
@@ -143,8 +151,8 @@ function Delivery({ lead, act, offer }: { lead: LeadDetail; act: Act; offer: { i
 
 const EVENTS: Record<string, string> = { sent: "Sent", follow: "Followed up", reply: "Replied", won: "Won", dead: "Marked lost", delivered: "Delivered" };
 
-type LeadPanelProps = { id: number; version: number; act: Act; offer: { image: number; package: number; images: number }; smtp: boolean; jobRunning: boolean; onClose: () => void; onOpen: (id: number) => void; onReview: (id: number) => void };
-export function LeadPanel({ id, version, act, offer, smtp, jobRunning, onClose, onOpen, onReview }: LeadPanelProps) {
+type LeadPanelProps = { id: number; version: number; act: Act; offer: { image: number; package: number; images: number }; mail: State["mail"]; onClose: () => void; onOpen: (id: number) => void; onReview: (id: number) => void };
+export function LeadPanel({ id, version, act, offer, mail, onClose, onOpen, onReview }: LeadPanelProps) {
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [failed, setFailed] = useState("");
   const [note, setNote] = useState("");
@@ -185,7 +193,7 @@ export function LeadPanel({ id, version, act, offer, smtp, jobRunning, onClose, 
       {lead.stage === "review" && <Button look="lamp" className="mt-4" onClick={() => onReview(id)}>Open in review</Button>}
 
       <div className="mt-8">
-        {lead.packet && (lead.stage === "packet" || sent) && <Packet key={lead.stage} lead={lead} act={act} smtp={smtp} jobRunning={jobRunning} />}
+        {lead.packet && (lead.stage === "packet" || sent) && <Packet key={lead.stage} lead={lead} act={act} mailbox={mail} />}
         {sent && <Reply lead={lead} act={act} />}
         {(lead.stage === "talks" || lead.stage === "won") && <Delivery key={lead.stage} lead={lead} act={act} offer={offer} />}
 

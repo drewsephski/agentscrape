@@ -111,7 +111,7 @@ function MailForm({ mail, act }: { mail: State["mail"]; act: Act }) {
     <section className="mt-7 border-t border-line pt-5">
       <h3 className="mb-2 text-lg">Send from your mailbox</h3>
       {mail.address ? (
-        <><p>Connected as {mail.address}. {mail.today} of {mail.cap} emails sent in the last 24 hours.</p><Button look="line" className="mt-3" onClick={() => act("/api/mail/off")}>Disconnect</Button></>
+        <><p>Connected as {mail.address}. {mail.today} of {mail.cap} emails sent in the last 24 hours.</p>{mail.saved && <Button look="line" className="mt-3" onClick={() => act("/api/mail/off")}>Disconnect</Button>}</>
       ) : (
         <form className="grid gap-4" onSubmit={async (e) => {
           e.preventDefault();
@@ -278,8 +278,8 @@ export function App() {
       </main>
 
       {desk?.kind === "review" && <ReviewDesk leads={state.leads} rendering={state.rendering} start={desk.id} version={version} act={act} onClose={() => work(null)} onDetails={show} />}
-      {desk?.kind === "send" && <SendQueue leads={lists.packets} mail={state.mail} version={version} act={act} smtp={state.smtp} jobRunning={job.running} onClose={() => work(null)} onDetails={show} onSender={() => setSender(true)} />}
-      {open !== null && <LeadPanel mail={state.mail} id={open} version={version} act={act} offer={state.offer} smtp={state.smtp} jobRunning={job.running} onReview={(id) => work({ kind: "review", id })} onClose={() => show(null)} onOpen={show} />}
+      {desk?.kind === "send" && <SendQueue leads={lists.packets} mail={state.mail} version={version} act={act} onClose={() => work(null)} onDetails={show} onSender={() => setSender(true)} />}
+      {open !== null && <LeadPanel mail={state.mail} id={open} version={version} act={act} offer={state.offer} onReview={(id) => work({ kind: "review", id })} onClose={() => show(null)} onOpen={show} />}
       {sender && <SenderPanel state={state} act={act} onClose={() => setSender(false)} />}
     </>
   );

@@ -1,6 +1,6 @@
-import { Check, Copy, ExternalLink, FolderOpen, Mail, RefreshCw } from "lucide-react";
+import { Check, Copy, ExternalLink, FolderOpen, Mail, RefreshCw, Send } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { type Act, copy, getLead, type Lead, type LeadDetail, money } from "./api";
+import { type Act, copy, getLead, type Lead, type LeadDetail, money, type State } from "./api";
 import { FocusScreen, Key, step, useKeys } from "./Focus";
 import { Button, cn, Select } from "./ui";
 
@@ -17,8 +17,8 @@ function Step({ done, title, note, children }: { done: boolean; title: string; n
   );
 }
 
-type QueueProps = { leads: Lead[]; version: number; act: Act; smtp: boolean; jobRunning: boolean; onClose: () => void; onDetails: (id: number) => void; onSender: () => void };
-export function SendQueue({ leads, version, act, smtp, jobRunning, onClose, onDetails, onSender }: QueueProps) {
+type QueueProps = { leads: Lead[]; version: number; act: Act; mail: State["mail"]; onClose: () => void; onDetails: (id: number) => void; onSender: () => void };
+export function SendQueue({ leads, version, act, mail, onClose, onDetails, onSender }: QueueProps) {
   const ids = leads.map((l) => l.id);
   const [current, setCurrent] = useState<number | null>(null);
   const [detail, setDetail] = useState<LeadDetail | null>(null);
@@ -28,10 +28,12 @@ export function SendQueue({ leads, version, act, smtp, jobRunning, onClose, onDe
   const [tried, setTried] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(0);
+  const [edit, setEdit] = useState<string | null>(null);
+  const [sure, setSure] = useState(false);
   const id = current !== null && ids.includes(current) ? current : ids[0] ?? null;
   const lead = leads.find((l) => l.id === id) ?? null;
 
-  useEffect(() => { setDid({ copied: false, opened: false }); setPicked(null); }, [id]);
+  useEffect(() => { setDid({ copied: false, opened: false }); setPicked(null); setEdit(null); setSure(false); }, [id]);
   useEffect(() => {
     if (id === null) return;
     let mine = true;
@@ -57,7 +59,8 @@ export function SendQueue({ leads, version, act, smtp, jobRunning, onClose, onDe
   const draft = packet?.drafts[channel] ?? "";
   const split = draft.startsWith("Subject: ");
   const subject = split ? draft.slice(9, draft.indexOf("\n")) : "";
-  const body = split ? draft.slice(draft.indexOf("\n")).trim() : draft;
+  const body = edit ?? (split ? draft.slice(draft.indexOf("\n")).trim() : draft);
+  const direct = !!mail.address && channel === "email" && !!lead?.email;
   const to = channel === "email" ? lead?.email : lead?.phone;
   const problems = lead?.checks.filter((c) => c.state === "fail") ?? [];
   const blockers = lead?.blockers.filter((b) => !b.startsWith("Recheck")) ?? [];
@@ -73,14 +76,16 @@ export function SendQueue({ leads, version, act, smtp, jobRunning, onClose, onDe
     if (await act(`/api/leads/${id}/sent`, { channel })) { setSent(sent + 1); setCurrent(next); }
     setBusy(false);
   };
-  const sendNow = async () => {
-    if (!canSend || id === null || jobRunning) return;
+  const send = async (test: boolean) => {
+    if (id === null || !packet || busy || (!test && !canSend)) return;
+    if (!test && !sure) return setSure(true);
     const next = step(ids, id, 1);
     setBusy(true);
-    if (await act(`/api/leads/${id}/send`)) { setSent(sent + 1); setCurrent(next); }
+    if (await act(`/api/leads/${id}/send`, { subject, body, test }) && !test) { setSent(sent + 1); setCurrent(next); }
+    setSure(false);
     setBusy(false);
   };
-  useKeys({ c: () => void copyBody(), o: () => void openFolder(), s: () => void logSent(), ArrowRight: () => go(1), ArrowLeft: () => go(-1) });
+  useKeys({ c: () => void copyBody(), o: () => void openFolder(), s: () => void (direct ? send(false) : logSent()), ArrowRight: () => go(1), ArrowLeft: () => go(-1) });
 
   if (!lead) {
     return (
@@ -108,6 +113,15 @@ export function SendQueue({ leads, version, act, smtp, jobRunning, onClose, onDe
               <Button look="line" size="sm" asChild><a href={lead.url} target="_blank" rel="noreferrer">Open listing <ExternalLink /></a></Button>
               {!fresh && checking !== id && <><Button look="line" size="sm" disabled={checking !== null} onClick={recheck}><RefreshCw /> Check again</Button><Button look="line" size="sm" onClick={() => act(`/api/leads/${id}/active`)}>I saw it's active</Button></>}
             </Step>
+            {direct ? (
+              <Step done={false} title={`Email ${lead.agent ?? "the agent"}`} note={`To ${to}, from ${mail.address}, with before-after.jpg attached. ${mail.today} of ${mail.cap} sent in 24 hours.`}>
+                <Button look="lamp" disabled={!canSend} onClick={() => send(false)}><Send /> {busy ? "Sending" : sure ? "Yes, send it now" : "Send email"} <Key>S</Key></Button>
+                <Button look="line" size="sm" disabled={!packet || busy} onClick={() => send(true)}>Send me a test</Button>
+                <Button look="quiet" size="sm" disabled={!canSend} onClick={logSent}>I already sent it</Button>
+                {lead.phone && <Button look="quiet" size="sm" onClick={() => { setPicked("text"); setEdit(null); }}>Text instead</Button>}
+              </Step>
+            ) : <>
+            {!mail.address && lead.email && <li className="border-b border-line py-4"><p className="font-semibold">Send from here</p><p className="mb-2 text-[15px] text-soft">Connect your mailbox and each packet goes out from this screen.</p><Button size="sm" onClick={onSender}><Mail /> Connect email</Button></li>}
             <Step done={did.copied} title="Copy the message" note={to ? `To ${to}` : `No ${channel === "email" ? "email" : "direct phone"} for this agent.`}>
               <Button size="sm" disabled={!body} onClick={copyBody}><Copy /> Copy message <Key>C</Key></Button>
               {to && <Button look="line" size="sm" onClick={() => copy(to, channel === "email" ? "Email address" : "Phone number")}>Copy {channel === "email" ? "address" : "number"}</Button>}
@@ -118,10 +132,10 @@ export function SendQueue({ leads, version, act, smtp, jobRunning, onClose, onDe
               <Button size="sm" disabled={!packet} onClick={openFolder}><FolderOpen /> Open image folder <Key>O</Key></Button>
             </Step>
             <Step done={false} title="Send it yourself, then log it" note="Logging schedules the follow-up and opens the next packet.">
-              {lead.email && lead.phone && <Select label="Sent by" hideLabel value={channel} onChange={setPicked} className="w-28" options={[{ value: "email", label: "Email" }, { value: "text", label: "Text" }]} />}
-              {smtp && channel === "email" && <Button disabled={!canSend || jobRunning} onClick={sendNow}>Send</Button>}
+              {lead.email && lead.phone && <Select label="Sent by" hideLabel value={channel} onChange={(next) => { setPicked(next); setEdit(null); }} className="w-28" options={[{ value: "email", label: "Email" }, { value: "text", label: "Text" }]} />}
               <Button look="lamp" disabled={!canSend} onClick={logSent}>Log as sent <Key>S</Key></Button>
             </Step>
+            </>}
           </ol>
           <div className="mt-auto flex justify-between pt-4 text-[15px] text-soft">
             <span>Arrow keys skip ahead.</span>
@@ -133,7 +147,7 @@ export function SendQueue({ leads, version, act, smtp, jobRunning, onClose, onDe
         {packet?.before_after && <img src={packet.before_after} alt={`Labeled before and after of ${lead.address}`} className="mx-auto w-full max-w-[1100px] rounded-lg" />}
         <article className="mx-auto mt-4 max-w-[1100px] rounded-lg bg-card p-5 sm:p-6">
           {subject && <p className="mb-3 text-lg font-semibold">{subject}</p>}
-          <p className="max-w-[68ch] whitespace-pre-wrap">{body || "Building the packet"}</p>
+          {packet ? <textarea aria-label="Message" rows={14} value={body} onChange={(e) => { setEdit(e.target.value); setSure(false); }} className="-m-2 field-sizing-content w-full max-w-[72ch] resize-none rounded-lg border border-line p-2" /> : <p>Building the packet</p>}
         </article>
       </div>
     </FocusScreen>

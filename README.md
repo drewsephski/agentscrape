@@ -1,6 +1,6 @@
 # Virtual staging outreach
 
-Finds listings with empty rooms, finds the listing agent, stages one room, and prepares a private before/after to send. You send every message yourself.
+Finds listings with empty rooms, finds the listing agent, stages one room, and prepares a private before/after to send. Nothing goes out until you press send on it.
 
 ## Start
 
@@ -15,11 +15,19 @@ It runs only on this computer. `.env` needs `OR_API_KEY`.
 
 1. **Run > Run everything** finds listings, looks up agents, checks photos and stages up to 12, one per agent.
 2. **Start reviewing** opens one photo at a time, full size. Keys: `A` approve, `R` reject, `F` different furniture, `P` another photo, `B` hold for the original, `U` undo, arrows to move, `+` `-` `0` to zoom.
-3. **Start sending** goes through approved packets: it checks the listing is still for sale, then you copy the message (`C`), open the image folder (`O`), send it yourself, and log it (`S`).
+3. **Start sending** goes through approved packets: it checks the listing is still for sale, then `S` twice emails it from your own mailbox and logs it. For texts, or without a mailbox, copy the message (`C`), open the image folder (`O`), send it, and log it.
 4. **Follow-ups** come due after three days, at most two per lead.
 5. After a yes: stage more rooms, prepare full-size files, record the amount.
 
 A packet can only be logged as sent with a sender name and mailing address, a verified contact, and a listing seen active in the last 48 hours. **Recheck active listings** refreshes that.
+
+## Sending email
+
+Open the sender button at the top right and connect a mailbox. Gmail needs 2-Step Verification and an [app password](https://myaccount.google.com/apppasswords). The login is saved in `.mail.json` on this computer and ignored by git. `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM` in `.env` work too.
+
+The app sends one email at a time, at most 20 in 24 hours (`MAIL_DAILY_CAP`). Replies arrive in your inbox, and you log them on the lead.
+
+`send.py` is different: it emails every ready packet in one run, up to `SEND_MAX_PER_RUN`. Use `--dry-run` or `--ids` with it.
 
 ## Staging and the check
 

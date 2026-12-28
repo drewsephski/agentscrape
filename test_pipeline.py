@@ -23,6 +23,7 @@ import contacts  # noqa: E402
 import db  # noqa: E402
 import harvest  # noqa: E402
 import looks  # noqa: E402
+import mailer  # noqa: E402
 import orclient  # noqa: E402
 import proof  # noqa: E402
 import stage  # noqa: E402
@@ -44,7 +45,7 @@ def page(mls: str, status: str = "ACTIVE", own: str = "479-555-0100") -> str:
 class Pipeline(unittest.TestCase):
     def setUp(self) -> None:
         self.c = db.conn()
-        for table in ("targets", "events", "settings", "orders", "extras", "snapshots"):
+        for table in ("targets", "events", "settings", "orders", "extras", "snapshots", "mails"):
             self.c.execute(f"DELETE FROM {table}")
         self.photo = f"{TMP.name}/p.jpg"
         Image.new("RGB", (900, 600), "white").save(self.photo)
@@ -340,6 +341,42 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(stuck["status"], "approved")
             self.assertIsNone(stuck["sent_at"])
             self.assertTrue(stuck["error"])
+
+
+    def test_email_goes_once_with_image_address_and_opt_out(self):
+        out: list = []
+        who = {"address": "me@sender.com", "password": "x", "host": "h", "port": 465}
+        actions.save_sender(self.c, "Jo Seller", "PO Box 1, Town, AR 72701")
+        lead = self.lead()
+        with mock.patch.object(mailer, "login", lambda: None), self.assertRaisesRegex(actions.ActionError, "Connect"):
+            mailer.send(self.c, lead)
+        with mock.patch.object(mailer, "login", lambda: who), mock.patch.object(mailer, "_deliver", lambda w, m: out.append(m)):
+            mailer.send(self.c, lead, test=True)
+            self.assertEqual((out[0]["To"], actions.get_lead(self.c, lead)["status"]), ("me@sender.com", "approved"))
+            mailer.send(self.c, lead, body="Hi Jo, short note.")
+            body = out[1].get_body().get_content()
+            self.assertEqual(out[1]["To"], "jo@acmerealty.com")
+            self.assertIn("PO Box 1", body)
+            self.assertIn("no thanks", body)
+            self.assertEqual(len(list(out[1].iter_attachments())), 1)
+            mailer.send(self.c, lead)
+            self.assertEqual(out[2]["In-Reply-To"], out[1]["Message-ID"])
+            self.assertIn("PO Box 1", out[2].get_body().get_content())
+            other = self.lead(address="2 Elm St")
+            with self.assertRaisesRegex(actions.ActionError, "contacted recently"):
+                mailer.send(self.c, other)
+        self.assertEqual(len(out), 3)
+
+    def test_failed_email_is_not_logged(self):
+        actions.save_sender(self.c, "Jo Seller", "PO Box 1, Town, AR 72701")
+        lead = self.lead()
+        who = {"address": "me@sender.com", "password": "x", "host": "h", "port": 465}
+        with mock.patch.object(mailer, "login", lambda: who), \
+                mock.patch.object(mailer, "_open", mock.Mock(side_effect=OSError)), \
+                self.assertRaisesRegex(actions.ActionError, "Nothing was sent"):
+            mailer.send(self.c, lead)
+        self.assertEqual(actions.get_lead(self.c, lead)["status"], "approved")
+        self.assertEqual(mailer.sent_today(self.c), 0)
 
 
 if __name__ == "__main__":
