@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Moved In: virtual staging for empty listings</title>
+    <meta name="description" content="Send a listing with an empty room. We furnish one photo so you can see it first. $25 a photo, always labeled as virtually staged." />
+    <meta name="theme-color" content="#f3cd55" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23f3cd55'/><path d='M5 14h4v6h14v-6h4v12h-3v-2H8v2H5zM10 9h12v9H10z' fill='%233a1236'/></svg>" />
+  </head>
+  <body>
+    <main>
+      <section id="room" aria-labelledby="headline">
+        <div class="stage">
+          <h1 id="headline" class="sr">Nobody can picture an empty room. Furnish it, and they can.</h1>
+          <canvas id="scene" aria-hidden="true"></canvas>
+          <nav class="top" aria-label="Page">
+            <a class="brand" href="#room">Moved In</a>
+            <a href="#price">Price</a>
+            <a href="#ask">Get a free sample</a>
+          </nav>
+          <div class="pitch">
+            <p>Virtual staging for listing agents. Send a listing with an empty room and we'll furnish one photo free, so you can see it before you pay.</p>
+            <div class="actions">
+              <a class="button" href="#ask">Get a free sample</a>
+              <button type="button" id="furnish">Furnish the room</button>
+            </div>
+          </div>
+          <fieldset id="chips"><legend class="sr">Paint the walls</legend></fieldset>
+        </div>
+      </section>
+
+      <section class="proof" aria-labelledby="proof-title">
+        <h2 id="proof-title">We move furniture, not walls.</h2>
+        <p class="about">Windows, floors, built-ins and stairs stay exactly as photographed. We compare every staged photo with your original before you see it, and redo it if the house changed.</p>
+        <figure>
+          <div id="proof">
+            <img id="after" alt="The same room with a sofa, chair, rug, lamp and plant added" />
+            <img id="before" alt="An empty room with a window and wood floor" />
+            <input id="split" type="range" min="0" max="100" value="50" aria-label="Compare the empty and staged room" />
+            <span class="handle" aria-hidden="true"></span>
+            <span class="tag was">Original photo</span><span class="tag now">Virtually staged</span>
+          </div>
+          <figcaption>This room is a 3D drawing. Your photos get furniture that looks photographed.</figcaption>
+        </figure>
+      </section>
+
+      <section class="steps" aria-label="How it works">
+        <ol>
+          <li>Send us the listing link.</li>
+          <li>We furnish one empty room and send it only to you.</li>
+          <li>Want it? Pay for the full-size file. If not, you owe nothing.</li>
+        </ol>
+      </section>
+
+      <section class="price" id="price" aria-labelledby="price-title">
+        <div class="words">
+          <h2 id="price-title">Priced per photo.</h2>
+          <ul>
+            <li>Full-size file, ready for your listing</li>
+            <li>“Virtually staged” printed on the image</li>
+            <li>Furniture chosen to suit the home's price</li>
+            <li>A different style if the first one isn't right</li>
+          </ul>
+        </div>
+        <div class="yard">
+          <div id="board">
+            <div class="main"><b>$25</b><span>a photo</span></div>
+            <div class="rider"><b>$99</b><br />for up to five photos of one listing</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="questions" aria-labelledby="questions-title">
+        <h2 id="questions-title">Before you ask</h2>
+        <dl>
+          <div><dt>Can I use these on the MLS?</dt><dd>Usually, if you disclose it. Rules differ by MLS, so check yours. We print the label on the image, and you keep the original to show beside it.</dd></div>
+          <div><dt>Which photos work?</dt><dd>A real, sharp photo of a finished, empty room. Living rooms and main bedrooms do the most for a listing.</dd></div>
+          <div><dt>Will you fix the paint or the carpet?</dt><dd>No. A buyer has to find the same house when they walk in, so we only add furniture and decor.</dd></div>
+          <div><dt>Who sees the free sample?</dt><dd>You do. We don't post it, share it or contact the owner.</dd></div>
+        </dl>
+      </section>
+
+      <section class="ask" id="ask" aria-labelledby="ask-title">
+        <h2 id="ask-title">Show us the empty one.</h2>
+        <form id="request">
+          <div><label for="listing">Listing link</label><input class="line" id="listing" name="listing" type="url" required placeholder="https://" /></div>
+          <div><label for="name">Your name</label><input class="line" id="name" name="name" autocomplete="name" required /></div>
+          <fieldset>
+            <legend>Which room is empty?</legend>
+            <div class="rooms">
+              <label><input type="radio" name="room" value="Living room" checked />Living room</label>
+              <label><input type="radio" name="room" value="Bedroom" />Bedroom</label>
+              <label><input type="radio" name="room" value="Dining room" />Dining room</label>
+              <label><input type="radio" name="room" value="The whole house" />The whole house</label>
+            </div>
+          </fieldset>
+          <button class="button" type="submit">Email my listing</button>
+          <p id="said" role="status"></p>
+        </form>
+        <footer>Moved In. Virtual staging for listing agents.</footer>
+      </section>
+    </main>
+    <script type="module" src="/src/site/main.ts"></script>
+  </body>
+</html>

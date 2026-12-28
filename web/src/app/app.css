@@ -1,0 +1,63 @@
+@import "tailwindcss";
+@import "@fontsource-variable/anybody/standard.css";
+@import "@fontsource-variable/familjen-grotesk";
+
+@theme {
+  --font-sans: "Familjen Grotesk Variable", system-ui, sans-serif;
+  --font-wide: "Anybody Variable", system-ui, sans-serif;
+  --color-ink: #2b1230;
+  --color-soft: #6d5a72;
+  --color-page: #eef1f4;
+  --color-card: #ffffff;
+  --color-line: #d5d9e0;
+  --color-night: #241029;
+  --color-dusk: #3d2247;
+  --color-lamp: #f6cf57;
+  --color-pool: #1f6b7a;
+  --color-rust: #a8323e;
+}
+
+html {
+  --scrollbar-thumb: #6d5a72;
+  --scrollbar-track: #e4e8ed;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+body { background: var(--color-page); color: var(--color-ink); font-family: var(--font-sans); font-size: 16px; line-height: 1.45; }
+h1, h2, h3 { font-family: var(--font-wide); font-stretch: 112%; font-weight: 700; line-height: 1.12; text-wrap: balance; }
+:focus-visible { outline: 3px solid var(--color-pool); outline-offset: 2px; }
+.night :focus-visible { outline-color: #fff; }
+
+* { scrollbar-width: thin; }
+.night {
+  --scrollbar-thumb: #d4c4da;
+  --scrollbar-track: #241029;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+[role="dialog"] {
+  --scrollbar-thumb: #6d5a72;
+  --scrollbar-track: #ffffff;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  * { scrollbar-width: auto; }
+  *::-webkit-scrollbar { width: 10px; height: 10px; }
+  *::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border: 2px solid var(--scrollbar-track);
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+}
+
+@keyframes sheet-in { from { transform: translateX(48px); opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes flicker { 50% { opacity: 0.55; } }
+.sheet { animation: sheet-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.veil { animation: fade-in 160ms ease-out; }
+.working { animation: flicker 1.3s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+}
