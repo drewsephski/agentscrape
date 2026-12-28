@@ -7,34 +7,8 @@ import { Button, cn, Input, Menu, Panel, Select, Tabs } from "./ui";
 const ROOMS: Record<string, string> = { living: "Living room", dining: "Dining room", bedroom: "Bedroom", office: "Office" };
 export const roomName = (room: string | null) => ROOMS[room ?? ""] ?? "Room";
 
-export type RejectReason = "scale" | "structure" | "style" | "photo" | "other";
-export const REJECTS: { value: RejectReason; label: string }[] = [
-  { value: "structure", label: "It changed or blocks part of the house" },
-  { value: "scale", label: "Furniture is the wrong size" },
-  { value: "style", label: "Style doesn't suit the home" },
-  { value: "photo", label: "Wrong photo, try another room" },
-  { value: "other", label: "Something else" },
-];
-
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return <section className="mt-8 first:mt-0"><h3 className="mb-3 text-lg">{title}</h3>{children}</section>;
-}
-
-export function ReviewActions({ id, act, onDone }: { id: number; act: Act; onDone?: () => void }) {
-  const [reason, setReason] = useState<RejectReason>("structure");
-  const [busy, setBusy] = useState(false);
-  const run = async (action: string, body?: object) => {
-    setBusy(true);
-    if (await act(`/api/leads/${id}/${action}`, body)) onDone?.();
-    setBusy(false);
-  };
-  return (
-    <div className="flex flex-wrap items-end gap-2">
-      <Button look="lamp" disabled={busy} onClick={() => run("approve")}>Approve</Button>
-      <Select label="Problem" hideLabel value={reason} onChange={setReason} options={REJECTS} className="min-w-64 flex-1" />
-      <Button look="line" disabled={busy} onClick={() => run("restage", { reason })}>Reject and render again</Button>
-    </div>
-  );
 }
 
 export function ContactForm({ lead, act, onDone }: { lead: Pick<LeadDetail, "id" | "agent" | "broker" | "email" | "phone">; act: Act; onDone?: () => void }) {
@@ -164,8 +138,8 @@ function Delivery({ lead, act, offer }: { lead: LeadDetail; act: Act; offer: { i
 
 const EVENTS: Record<string, string> = { sent: "Sent", follow: "Followed up", reply: "Replied", won: "Won", dead: "Marked lost", delivered: "Delivered" };
 
-type LeadPanelProps = { id: number; version: number; act: Act; offer: { image: number; package: number; images: number }; onClose: () => void; onOpen: (id: number) => void };
-export function LeadPanel({ id, version, act, offer, onClose, onOpen }: LeadPanelProps) {
+type LeadPanelProps = { id: number; version: number; act: Act; offer: { image: number; package: number; images: number }; onClose: () => void; onOpen: (id: number) => void; onReview: (id: number) => void };
+export function LeadPanel({ id, version, act, offer, onClose, onOpen, onReview }: LeadPanelProps) {
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [failed, setFailed] = useState("");
   const [note, setNote] = useState("");
@@ -203,22 +177,19 @@ export function LeadPanel({ id, version, act, offer, onClose, onOpen }: LeadPane
         ? <Compare before={lead.before} after={lead.staged} room={roomName(lead.room)} />
         : lead.thumb && <img src={lead.thumb} alt={`${roomName(lead.room)} at ${lead.address}`} className="w-full rounded-xl" />}
 
-      {lead.stage === "review" && (
-        <div className="mt-4">
-          {lead.qc_flag && <p className="mb-3 rounded-lg bg-rust/10 px-4 py-3 text-rust">Automatic check found: {lead.qc_flag}</p>}
-          {lead.status === "staged" ? <ReviewActions id={id} act={act} /> : (
-            <div className="flex flex-wrap items-center gap-3">
-              <p className="flex-1">Rejected: {REJECTS.find((r) => r.value === lead.reject_reason)?.label.toLowerCase()}.</p>
-              <Button look="lamp" onClick={() => act(`${path}/restage`)}>Render again</Button>
-            </div>
-          )}
-        </div>
-      )}
+      {lead.stage === "review" && <Button look="lamp" className="mt-4" onClick={() => onReview(id)}>Open in review</Button>}
 
       <div className="mt-8">
         {lead.packet && (lead.stage === "packet" || sent) && <Packet key={lead.stage} lead={lead} act={act} />}
         {sent && <Reply lead={lead} act={act} />}
         {(lead.stage === "talks" || lead.stage === "won") && <Delivery key={lead.stage} lead={lead} act={act} offer={offer} />}
+
+        {(lead.stage === "talks" || lead.stage === "won") && (
+          <Section title="Show it on the website">
+            <p className="mb-3 text-[15px] text-soft">{lead.proof_ok_at ? `You recorded permission on ${day(lead.proof_ok_at)}. This before and after can appear on the public page, without the address.` : "Off by default. Allow it only after the agent and whoever owns the photo say yes."}</p>
+            <Button look="line" onClick={() => act(`${path}/proof`, { allowed: !lead.proof_ok_at })}>{lead.proof_ok_at ? "Take it off the website" : "They gave permission"}</Button>
+          </Section>
+        )}
 
         <Section title="Why this one">
           <ul className="list-disc pl-5">{lead.reasons.map((r) => <li key={r}>{r[0].toUpperCase() + r.slice(1)}</li>)}</ul>

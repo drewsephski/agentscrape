@@ -19,7 +19,7 @@ export default defineConfig(({ mode }) => {
   return {
     root: import.meta.dirname,
     plugins: [react(), tailwind()],
-    server: { proxy: { "/api": api, "/files": api } },
+    server: { proxy: { "/api": api, "/files": api, "/site/proof.json": api } },
     build: {
       outDir: resolve(import.meta.dirname, only ? "dist-site" : "dist"),
       emptyOutDir: true,

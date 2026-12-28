@@ -50,14 +50,52 @@ const range = $<HTMLInputElement>("#split");
 const divide = () => proof.style.setProperty("--split", `${range.value}%`);
 range.addEventListener("input", divide);
 divide();
+type Pair = { room: string; before: string; after: string; ratio: number; permitted: boolean };
+const note = $("#proof-note");
+const picks = $("#picks");
 let photographed = "";
 let near = false;
+let real: boolean | null = null; // null until we know whether there are real photos to show
+
+const showPair = (pair: Pair) => {
+  proof.style.aspectRatio = String(pair.ratio);
+  $<HTMLImageElement>("#before").src = pair.before;
+  $<HTMLImageElement>("#after").src = pair.after;
+  range.value = "50";
+  divide();
+  note.textContent = pair.permitted
+    ? `A real ${pair.room} from a listing, shown with permission. The furniture is virtual.`
+    : `A real ${pair.room} from a listing. The furniture is virtual. Preview on this computer only: ask the agent before you publish it.`;
+};
+/** The drawn room stands in only when there is no real photo we may show. */
 const photograph = (paint: Paint) => {
-  if (!room || !near || photographed === paint.name) return;
+  if (!room || !near || real !== false || photographed === paint.name) return;
   photographed = paint.name;
   const { empty, full } = room.snapshots();
   $<HTMLImageElement>("#before").src = empty;
   $<HTMLImageElement>("#after").src = full;
+  note.textContent = "This room is a 3D drawing. Your photos get furniture that looks photographed.";
+};
+const loadPairs = async () => {
+  let pairs: Pair[] = [];
+  try {
+    const response = await fetch(import.meta.env.MODE === "site" ? "/proof/proof.json" : "/site/proof.json");
+    if (response.ok) pairs = await response.json();
+  } catch { /* No photos to show, so the drawing stays. */ }
+  real = pairs.length > 0;
+  if (!real) return photograph(current);
+  showPair(pairs[0]);
+  if (pairs.length < 2) return;
+  picks.hidden = false;
+  for (const [i, pair] of pairs.entries()) {
+    const label = document.createElement("label");
+    const input = Object.assign(document.createElement("input"), { type: "radio", name: "pair", checked: i === 0 });
+    input.setAttribute("aria-label", `Real ${pair.room} ${i + 1}`);
+    input.addEventListener("change", () => showPair(pair));
+    const thumb = Object.assign(document.createElement("img"), { src: pair.after, alt: "", loading: "lazy" });
+    label.append(input, thumb);
+    picks.append(label);
+  }
 };
 
 // --- paint chips -----------------------------------------------------------------
@@ -87,7 +125,7 @@ new IntersectionObserver(([entry], watcher) => {
   if (!entry.isIntersecting) return;
   near = true;
   watcher.disconnect();
-  photograph(current);
+  void loadPairs();
 }, { rootMargin: "60% 0px" }).observe(proof);
 
 // --- yard sign ---------------------------------------------------------------------

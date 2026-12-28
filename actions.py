@@ -281,8 +281,9 @@ def confirm_active(c: sqlite3.Connection, lead_id: int) -> str:
 def set_proof(c: sqlite3.Connection, lead_id: int, allowed: bool) -> str:
     """Record whether this before/after may appear on the public page."""
     row = get_lead(c, lead_id)
-    if allowed and row["status"] not in ("approved", "sent", "replied", "won"):
-        raise ActionError("Approve the staged photo first.")
+    # The pitch says the sample was not posted anywhere, so only an agent who answered can allow it.
+    if allowed and stage_of(row) not in ("talks", "won"):
+        raise ActionError("Ask the agent first. You can record permission once they have replied.")
     update(c, lead_id, proof_ok_at=db.now() if allowed else None)
     c.commit()
     return "Allowed on the website." if allowed else "Kept off the website."

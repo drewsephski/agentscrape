@@ -81,6 +81,13 @@ a { color: inherit; text-underline-offset: 0.2em; }
 .tag { position: absolute; bottom: 1rem; padding: 0.4rem 0.7rem; background: #1c1c1c; color: #fff; font-size: 1rem; pointer-events: none; }
 .tag.was { left: 1rem; } .tag.now { right: 1rem; }
 figcaption { margin-top: 0.8rem; font-size: 1rem; }
+#picks { display: flex; gap: 0.6rem; margin-top: 0.8rem; border: 0; padding: 0; }
+#picks[hidden] { display: none; }
+#picks label { position: relative; flex: 0 1 11rem; aspect-ratio: 3 / 2; cursor: pointer; }
+#picks img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#picks input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+#picks label:has(:checked) { outline: 4px solid var(--ink); outline-offset: 2px; }
+#picks label:has(:focus-visible) { outline: 4px dashed var(--ink); outline-offset: 2px; }
 
 /* Steps */
 .steps { padding: 0 var(--edge) clamp(5rem, 11vw, 10rem); }

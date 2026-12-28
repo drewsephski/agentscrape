@@ -1,10 +1,12 @@
 """Offline checks of the state rules. Run: .venv/bin/python -m unittest"""
 
+import io
 import json
 import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 TMP = tempfile.TemporaryDirectory()
 os.environ.update(DB=f"{TMP.name}/t.db", OUT=f"{TMP.name}/out", SENDER_NAME="", SENDER_ADDRESS="")
@@ -12,10 +14,14 @@ os.environ.update(DB=f"{TMP.name}/t.db", OUT=f"{TMP.name}/out", SENDER_NAME="", 
 from PIL import Image  # noqa: E402
 
 import actions  # noqa: E402
+import check  # noqa: E402
 import contacts  # noqa: E402
 import db  # noqa: E402
 import harvest  # noqa: E402
+import looks  # noqa: E402
 import orclient  # noqa: E402
+import proof  # noqa: E402
+import stage  # noqa: E402
 import targeting  # noqa: E402
 
 PAGE = """<script id="__NEXT_DATA__" type="application/json">%s</script>"""
@@ -117,6 +123,101 @@ class Pipeline(unittest.TestCase):
                     orclient._ensure_under_cap(model="m")
         finally:
             orclient.COSTS_PATH = ledger
+
+    def test_failed_check_needs_a_second_yes(self):
+        bad = json.dumps([{"key": "windows", "label": "Windows", "state": "fail", "note": "Left window is gone"}])
+        lead = self.lead(status="staged", qc_json=bad)
+        with self.assertRaisesRegex(actions.ActionError, "window is gone"):
+            actions.approve(self.c, lead)
+        self.assertEqual(actions.approve(self.c, lead, anyway=True), "Approved.")
+
+    def test_checklist_never_passes_on_silence(self):
+        items = check.clean_items([{"kind": "window", "name": "left window", "box": [0, 0, 100, 400]},
+                                   {"kind": "door", "name": "front door", "box": [500, 100, 600, 700], "walk": True}])
+        good = {"walls_same": True, "camera_same": True, "floor_same": True, "scale_ok": True, "realistic": True}
+        states = lambda reply: {r["key"]: r["state"] for r in check.checklist(items, reply)}
+        self.assertEqual(states({})["windows"], "unsure")
+        self.assertIn("unchecked", check.flag(check.checklist(items, {})))
+        clear = {**good, "parts": [{"id": 1, "state": "same"}, {"id": 2, "state": "same"}],
+                 "access": [{"id": 2, "floor_visible": "most"}]}
+        self.assertIsNone(check.flag(check.checklist(items, clear)))
+        self.assertEqual(states(clear)["stairs"], "none")
+        lost = {**clear, "parts": [{"id": 1, "state": "gone"}, {"id": 2, "state": "same"}],
+                "access": [{"id": 2, "floor_visible": "little", "in_front": "sofa"}]}
+        self.assertEqual((states(lost)["windows"], states(lost)["paths"]), ("fail", "fail"))
+
+    def test_looks_rotate_and_art_needs_a_bare_wall(self):
+        used: list[str] = []
+        for lead_id in range(6):
+            used.insert(0, looks.choose("mid", 180, used, lead_id))
+        self.assertEqual(len(set(used)), 6)
+        self.assertNotEqual(looks.choose("mid", 180, [], 1, avoid=looks.choose("mid", 180, [], 1)),
+                            looks.choose("mid", 180, [], 1))
+        self.assertIn("Hang nothing", looks.describe("clay", "living", None)["art"])
+        for name, look in looks.LOOKS.items():
+            self.assertEqual(set(look.rooms), {"living", "bedroom", "dining", "office"}, name)
+
+    def test_restage_keeps_the_lead_and_the_request(self):
+        photos = ["https://x/1.jpg", "https://x/2.jpg", "https://x/3.jpg"]
+        lead = self.lead(status="staged", stage_photo=photos[0], photos_json=json.dumps(photos), vision_json="{}",
+                         triage_json=json.dumps({"empty": [{"n": 1, "room": "living"}, {"n": 2, "room": "bedroom"},
+                                                           {"n": 3, "room": "bathroom"}]}))
+        self.assertEqual([r["n"] for r in actions.rooms(actions.get_lead(self.c, lead))], [2])
+        actions.restage(self.c, lead, look="clay")
+        self.assertEqual(actions.get_lead(self.c, lead)["look_want"], "clay")
+        with self.assertRaises(actions.ActionError):
+            actions.restage(self.c, lead, photo="https://elsewhere/9.jpg")
+        actions.restage(self.c, lead, photo=photos[1])
+        row = actions.get_lead(self.c, lead)
+        self.assertEqual((row["stage_photo"], row["vision_json"], row["status"]), (photos[1], None, "ready"))
+
+    def test_public_page_needs_permission(self):
+        actions.save_sender(self.c, "Jo Seller", "PO Box 1, Town, AR 72701")
+        lead = self.lead()
+        self.assertEqual(proof.pairs(self.c, permitted_only=True), [])
+        with self.assertRaisesRegex(actions.ActionError, "Ask the agent"):
+            actions.set_proof(self.c, lead, True)
+        actions.log_sent(self.c, lead)
+        actions.log_reply(self.c, lead, "interested")
+        actions.set_proof(self.c, lead, True)
+        self.assertEqual([r["id"] for r in proof.pairs(self.c, permitted_only=True)], [lead])
+
+    def test_retry_once_then_wait_for_a_person(self):
+        fail = [{"key": "windows", "label": "Windows", "state": "fail", "note": "Left window is gone"}]
+        prompts: list[str] = []
+
+        def render(text, photo, source, model, seed):
+            prompts.append(text)
+            return Image.new("RGB", (900, 600), "gray"), model
+
+        vision = json.dumps({"room": "living", "walls": "white", "floor": "oak", "light": "soft"})
+        structure = json.dumps({"photo": self.photo, "items": [{"id": 1, "kind": "window", "name": "left window",
+                                                                 "box": None, "walk": False}], "art_wall": None})
+        lead = self.lead(status="ready", stage_photo=self.photo, vision_json=vision, structure_json=structure)
+        self.c.commit()
+        pathlib.Path(stage.config.OUT).mkdir(exist_ok=True)
+        with mock.patch.object(stage, "render_once", render), mock.patch.object(check, "judge", lambda *a: fail), \
+                mock.patch.object(stage, "fetch_source", lambda url: Image.open(url).convert("RGB")):
+            stage.process_row(actions.get_lead(self.c, lead), "m", 1, stage.threading.Event())
+        stage.close_all_conns()
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("Left window is gone", prompts[1])
+        self.assertEqual(actions.get_lead(self.c, lead)["status"], "staged")
+
+    def test_fallback_model_steps_in(self):
+        asked = []
+
+        def generate(text, photo, source, model, seed):
+            asked.append(model)
+            if model == "main":
+                raise orclient.OpenRouterError("down", model=model, status=503, body="")
+            out = io.BytesIO()
+            Image.new("RGB", (30, 20)).save(out, "PNG")
+            return out.getvalue()
+
+        with mock.patch.object(stage, "generate_staged", generate):
+            self.assertEqual(stage.render_once("p", "u", None, "main", 1)[1], stage.config.STAGE_FALLBACK)
+        self.assertEqual(asked, ["main", stage.config.STAGE_FALLBACK])
 
 
 if __name__ == "__main__":

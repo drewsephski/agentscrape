@@ -53,7 +53,7 @@ Reply with JSON only:
 {"parts":[{"id":1,"state":"same|partly_covered|hidden|gone|changed","note":"<under 10 words, only if not same>"}],
  "access":[{"id":<each part marked WALK>,"in_front":"<nearest furniture standing between the camera and it, or none>",
             "floor_visible":"most|half|little"}],
- "added_structure":"<any wall, window, door, opening or built-in in image 2 that image 1 does not have, or none>",
+ "added_structure":"<any wall, window, door, opening or built-in in image 2 that image 1 does not have, or none. Never outlets, switches or vents>",
  "art_over":"<window, opening, shelf or corner that art was hung on or replaced, or none>",
  "walls_same":true|false,"floor_same":true|false,"camera_same":true|false,"scale_ok":true|false,"realistic":true|false,
  "problem":"<the most serious problem in under 15 words, or none>"}

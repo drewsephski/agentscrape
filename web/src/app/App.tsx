@@ -1,8 +1,9 @@
 import { ChevronDown, ExternalLink, RotateCcw, Square } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { type Act, day, type Lead, money, STAGE_NAMES, type Stage, type State, usePipeline } from "./api";
-import { Compare } from "./Compare";
-import { ContactForm, LeadPanel, ReviewActions, roomName } from "./LeadPanel";
+import { ContactForm, LeadPanel } from "./LeadPanel";
+import { ReviewDesk } from "./ReviewDesk";
+import { SendQueue } from "./SendQueue";
 import { Street } from "./Street";
 import { Button, cn, Input, Menu, Panel, Tabs } from "./ui";
 
@@ -18,7 +19,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 function status(lead: Lead): string {
   if (lead.stage === "packet") return lead.blockers[0] ?? "Ready to send";
-  if (lead.stage === "review") return lead.status === "rejected" ? "Rejected, needs a new render" : lead.qc_flag ? "Check found a problem" : "Waiting for your review";
+  if (lead.stage === "review") return lead.status === "rejected" ? "Rejected, needs a new render" : lead.checks.find((c) => c.state === "fail")?.note ?? (lead.checks.some((c) => c.state === "look" || c.state === "unsure") ? "Nothing failed, one thing to look at" : lead.checks.length ? "The house looks unchanged" : "Waiting for your review");
   if (lead.stage === "outreach") return lead.next_follow_at ? `Sent, follow up ${day(lead.next_follow_at)}` : "Sent";
   if (lead.stage === "followup") return lead.follow_due ? "Follow-up due" : lead.next_follow_at ? `Next follow-up ${day(lead.next_follow_at)}` : "Waiting on a reply";
   if (lead.stage === "contact") return "No email or direct phone";
@@ -46,27 +47,20 @@ function Rows({ leads, empty, onOpen }: { leads: Lead[]; empty: string; onOpen: 
   );
 }
 
-function ReviewList({ leads, act, onOpen }: { leads: Lead[]; act: Act; onOpen: (id: number) => void }) {
-  const waiting = leads.filter((l) => l.status === "staged" && l.staged && l.before);
-  const rejected = leads.filter((l) => l.status === "rejected");
+function ReviewGrid({ leads, onOpen }: { leads: Lead[]; onOpen: (id: number) => void }) {
+  if (!leads.length) return <p className="py-10 text-soft">No photos are waiting. Stage the next batch to get more.</p>;
   return (
-    <>
-      {waiting.length === 0 && <p className="py-6 text-soft">No renders are waiting. Stage the next batch to get more.</p>}
-      <div className="grid gap-8 lg:grid-cols-2">
-        {waiting.map((lead) => (
-          <article key={lead.id}>
-            <Compare before={lead.before!} after={lead.staged!} room={roomName(lead.room)} />
-            <div className="my-3 flex items-baseline justify-between gap-4">
-              <h3 className="text-lg">{lead.address}</h3>
-              <Button look="quiet" size="sm" onClick={() => onOpen(lead.id)}>Details</Button>
-            </div>
-            {lead.qc_flag && <p className="mb-3 rounded-lg bg-rust/10 px-4 py-3 text-rust">Automatic check found: {lead.qc_flag}</p>}
-            <ReviewActions id={lead.id} act={act} />
-          </article>
-        ))}
-      </div>
-      {rejected.length > 0 && <div className="mt-8"><h3 className="mb-3 text-lg">Rejected</h3><Rows leads={rejected} empty="" onOpen={onOpen} /></div>}
-    </>
+    <ul className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
+      {leads.map((lead) => (
+        <li key={lead.id}>
+          <button type="button" onClick={() => onOpen(lead.id)} className="w-full cursor-pointer text-left">
+            {lead.staged && <img src={lead.staged} alt="" loading="lazy" className="aspect-3/2 w-full rounded-lg object-cover" />}
+            <span className="mt-2 block font-semibold">{lead.address}</span>
+            <span className={cn("block text-[15px] text-soft", lead.checks.some((c) => c.state === "fail") && "text-rust")}>{status(lead)}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -95,16 +89,16 @@ function ContactList({ leads, act, onOpen }: { leads: Lead[]; act: Act; onOpen: 
 }
 
 /** The one thing worth doing next. */
-function nextStep(state: State, count: (view: View) => number): { text: string; label: string; go: View | "sender" | "all-jobs" } {
+function nextStep(state: State, count: (view: View) => number): { text: string; label: string; go: View | "sender" | "all-jobs" | "send" | "desk" } {
   const packets = state.leads.filter((l) => l.stage === "packet");
   const due = state.leads.filter((l) => l.follow_due).length;
   const renders = state.leads.filter((l) => l.stage === "review" && l.status === "staged").length;
-  const ready = packets.filter((l) => !l.blockers.length).length;
+  const ready = packets.filter((l) => l.blockers.every((b) => b.startsWith("Recheck"))).length;
   if (packets.length && !(state.sender.name && state.sender.address))
     return { text: `${plural(packets.length, "packet")} can go out once you add your name and mailing address.`, label: "Add sender details", go: "sender" };
   if (due) return { text: `${plural(due, "follow-up is", "follow-ups are")} due.`, label: "See follow-ups", go: "follow" };
-  if (ready) return { text: `${plural(ready, "packet is", "packets are")} ready to send.`, label: "Open packets", go: "packets" };
-  if (renders) return { text: `${plural(renders, "staged photo needs", "staged photos need")} your review.`, label: "Review photos", go: "review" };
+  if (ready) return { text: `${plural(ready, "packet is", "packets are")} ready to send.`, label: "Start sending", go: "send" };
+  if (renders) return { text: `${plural(renders, "staged photo needs", "staged photos need")} your review.`, label: "Start reviewing", go: "desk" };
   if (count("contact")) return { text: `${plural(count("contact"), "lead needs", "leads need")} an agent contact.`, label: "Add contacts", go: "contact" };
   return { text: "Nothing is waiting on you. Run the pipeline to find new listings.", label: "Run everything", go: "all-jobs" };
 }
@@ -124,6 +118,8 @@ function SenderPanel({ state, act, onClose }: { state: State; act: Act; onClose:
   );
 }
 
+type Desk = { kind: "review" | "send"; id: number | null } | null;
+const readDesk = (): Desk => (location.hash === "#review" ? { kind: "review", id: null } : location.hash === "#send" ? { kind: "send", id: null } : null);
 function readHash(): number | null {
   const match = /^#lead-(\d+)$/.exec(location.hash);
   return match ? Number(match[1]) : null;
@@ -134,19 +130,26 @@ export function App() {
   const [view, setView] = useState<View>("packets");
   const [stage, setStage] = useState<Stage | null>(null);
   const [open, setOpen] = useState<number | null>(readHash);
+  const [desk, setDesk] = useState<Desk>(readDesk);
   const [sender, setSender] = useState(false);
   const [log, setLog] = useState(false);
   const [run, setRun] = useState(0);
   const [search, setSearch] = useState("");
 
   useEffect(() => {
-    const sync = () => setOpen(readHash());
+    const sync = () => { setOpen(readHash()); setDesk(readDesk()); };
     addEventListener("hashchange", sync);
     return () => removeEventListener("hashchange", sync);
   }, []);
   const show = (id: number | null) => {
     history.replaceState(null, "", id ? `#lead-${id}` : location.pathname);
     setOpen(id);
+  };
+
+  const work = (next: Desk) => {
+    history.replaceState(null, "", next ? `#${next.kind}` : location.pathname);
+    setOpen(null);
+    setDesk(next);
   };
 
   const leads = state?.leads;
@@ -170,6 +173,8 @@ export function App() {
   const go = (target: typeof next.go) => {
     if (target === "sender") setSender(true);
     else if (target === "all-jobs") start("all");
+    else if (target === "send") work({ kind: "send", id: null });
+    else if (target === "desk") work({ kind: "review", id: null });
     else { setView(target); document.getElementById("work")?.scrollIntoView({ behavior: "smooth" }); }
   };
   const select = (picked: Stage | null) => {
@@ -222,8 +227,13 @@ export function App() {
           { value: "follow", label: "Follow-ups", count: lists.follow.length }, { value: "contact", label: "Needs contact", count: lists.contact.length },
           { value: "talks", label: "In talks and won", count: lists.talks.length }, { value: "all", label: "All leads", count: state.leads.length },
         ]}>
-          {view === "packets" && <Rows leads={lists.packets} onOpen={show} empty="No packets yet. Approve a staged photo to build one." />}
-          {view === "review" && <ReviewList leads={lists.review} act={act} onOpen={show} />}
+          {view === "packets" && (
+            <>
+              {lists.packets.length > 0 && <Button className="mb-4" onClick={() => work({ kind: "send", id: null })}>Send packets one by one</Button>}
+              <Rows leads={lists.packets} onOpen={show} empty="No packets yet. Approve a staged photo to build one." />
+            </>
+          )}
+          {view === "review" && <ReviewGrid leads={lists.review} onOpen={(id) => work({ kind: "review", id })} />}
           {view === "follow" && <Rows leads={lists.follow} onOpen={show} empty="Nothing sent yet. Follow-ups appear here three days after you log a send." />}
           {view === "contact" && <ContactList leads={lists.contact} act={act} onOpen={show} />}
           {view === "talks" && <Rows leads={lists.talks} onOpen={show} empty="No replies yet. Log one from a lead you have sent." />}
@@ -239,7 +249,9 @@ export function App() {
         </Tabs>
       </main>
 
-      {open !== null && <LeadPanel id={open} version={version} act={act} offer={state.offer} onClose={() => show(null)} onOpen={show} />}
+      {desk?.kind === "review" && <ReviewDesk leads={state.leads} rendering={state.rendering} start={desk.id} version={version} act={act} onClose={() => work(null)} onDetails={show} />}
+      {desk?.kind === "send" && <SendQueue leads={lists.packets} version={version} act={act} onClose={() => work(null)} onDetails={show} onSender={() => setSender(true)} />}
+      {open !== null && <LeadPanel id={open} version={version} act={act} offer={state.offer} onReview={(id) => work({ kind: "review", id })} onClose={() => show(null)} onOpen={show} />}
       {sender && <SenderPanel state={state} act={act} onClose={() => setSender(false)} />}
     </>
   );

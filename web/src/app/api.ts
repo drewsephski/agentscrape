@@ -9,6 +9,7 @@ export const STAGE_NAMES: Record<Stage, string> = {
   outreach: "Outreach", followup: "Follow-up", talks: "In talks", won: "Won", lost: "Lost", filtered: "Filtered out",
 };
 
+export type Check = { key: string; label: string; state: "pass" | "fail" | "look" | "unsure" | "none"; note: string; box?: number[] | null };
 export type Lead = {
   id: number; address: string; city: string | null; state: string | null; zip: string | null; price: number | null;
   dom: number | null; score: number | null; status: string; stage: Stage; room: string | null;
@@ -18,7 +19,7 @@ export type Lead = {
   error: string | null; exclude_reason: string | null; gone_at: string | null; reject_reason: string | null;
   beds: number | null; baths: number | null; sqft: number | null; year_built: number | null;
   thumb: string | null; staged: string | null; before: string | null; reasons: string[]; blockers: string[];
-  follow_due: boolean; held: string | null;
+  follow_due: boolean; held: string | null; checks: Check[]; look: string | null; last_seen: string | null; proof_ok_at: string | null;
 };
 
 export type Extra = { id: number; room: string | null; status: string; qc_flag: string | null; before: string | null; staged: string | null; photo_url: string };
@@ -26,6 +27,8 @@ export type LeadDetail = Lead & {
   remarks: string | null; mls_id: string | null; notes: string | null; contact_url: string | null; stage_photo: string | null;
   vision_cost: number | null; stage_cost: number | null; photos: string[]; empty: number[]; extras: Extra[];
   events: { at: string; kind: string; channel: string | null; detail: string | null }[];
+  rooms: { n: number | null; url: string; room: string }[];
+  looks: { id: string; name: string; about: string; current: boolean }[];
   others: { id: number; address: string; score: number }[];
   order: { images: number | null; amount: number | null; folder: string | null; delivered_at: string | null; files?: string[]; message?: string } | null;
   packet: { folder: string; drafts: Record<"email" | "text" | "follow_up", string>; channel: "email" | "text"; before_after: string | null; after: string | null } | null;
@@ -36,6 +39,7 @@ export type State = {
   job: { name: string | null; step: string | null; running: boolean; ok: boolean | null; cancelled: boolean; finished: number; lines: string[] };
   report: { sent: number; replied: number; positive: number; won: number; revenue: number; cost: number };
   offer: { image: number; package: number; images: number };
+  rendering: number[];
   spend: { day: number; cap: number; budget: number };
 };
 
@@ -80,10 +84,10 @@ export function usePipeline() {
   }, [refresh, running]);
 
   /** Run one action, report the outcome, and reload. Returns whether it worked. */
-  const act = useCallback(async (path: string, body: object = {}) => {
+  const act = useCallback(async (path: string, body: object = {}, undo?: () => void) => {
     try {
       const { message } = await call<{ message: string }>(path, body);
-      toast.success(message);
+      toast.success(message, undo && { action: { label: "Undo", onClick: undo }, duration: 7000 });
       await refresh();
       return true;
     } catch (error) {
