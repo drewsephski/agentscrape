@@ -179,10 +179,11 @@ def checklist(items: list[dict[str, Any]], reply: dict[str, Any]) -> list[dict[s
                 continue
             name = names[item["id"]][0].lower() + names[item["id"]][1:]
             # A sofa out in the room hides the foot of a distant doorway without blocking it.
-            if item["kind"] in ("door", "stairs") and near(item):
+            covered = parts.get(item["id"], {}).get("state") in ("partly_covered", "hidden")
+            if (item["kind"] in ("door", "stairs") and near(item)) or (item["kind"] == "fireplace" and covered):
                 found["paths"].append(f"{front.capitalize()} blocks the {name}")
                 boxes.setdefault("paths", item["box"])
-            elif near(item):
+            elif near(item) or item["kind"] == "fireplace":
                 look["paths"].append(f"{front.capitalize()} stands in front of the {name}. Is there room to walk past?")
                 boxes.setdefault("paths", item["box"])
         elif seen.get("floor_visible") not in ("most", "half") and parts.get(item["id"], {}).get("state") not in words:

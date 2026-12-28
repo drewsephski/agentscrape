@@ -31,7 +31,7 @@ export function ContactForm({ lead, act, onDone }: { lead: Pick<LeadDetail, "id"
   );
 }
 
-function Packet({ lead, act }: { lead: LeadDetail; act: Act }) {
+function Packet({ lead, act, smtp, jobRunning }: { lead: LeadDetail; act: Act; smtp: boolean; jobRunning: boolean }) {
   const packet = lead.packet!;
   type Draft = keyof typeof packet.drafts;
   const following = lead.stage === "outreach" || lead.stage === "followup";
@@ -63,7 +63,12 @@ function Packet({ lead, act }: { lead: LeadDetail; act: Act }) {
         <div className="mt-4 flex flex-wrap items-end gap-2">
           <Select label="Sent by" value={channel} onChange={setChannel} className="w-36" options={[{ value: "email", label: "Email" }, { value: "text", label: "Text" }]} />
           {lead.stage === "packet"
-            ? <Button look="lamp" disabled={lead.blockers.length > 0} onClick={() => act(`/api/leads/${lead.id}/sent`, { channel })}>Log as sent</Button>
+            ? <>
+                {smtp && channel === "email" && (
+                  <Button disabled={lead.blockers.length > 0 || jobRunning} onClick={() => act(`/api/leads/${lead.id}/send`)}>Send</Button>
+                )}
+                <Button look="lamp" disabled={lead.blockers.length > 0} onClick={() => act(`/api/leads/${lead.id}/sent`, { channel })}>Log as sent</Button>
+              </>
             : <Button look="lamp" disabled={(lead.followups ?? 0) >= 2} onClick={() => act(`/api/leads/${lead.id}/follow`, { channel })}>Log follow-up</Button>}
         </div>
       )}
@@ -138,8 +143,8 @@ function Delivery({ lead, act, offer }: { lead: LeadDetail; act: Act; offer: { i
 
 const EVENTS: Record<string, string> = { sent: "Sent", follow: "Followed up", reply: "Replied", won: "Won", dead: "Marked lost", delivered: "Delivered" };
 
-type LeadPanelProps = { id: number; version: number; act: Act; offer: { image: number; package: number; images: number }; onClose: () => void; onOpen: (id: number) => void; onReview: (id: number) => void };
-export function LeadPanel({ id, version, act, offer, onClose, onOpen, onReview }: LeadPanelProps) {
+type LeadPanelProps = { id: number; version: number; act: Act; offer: { image: number; package: number; images: number }; smtp: boolean; jobRunning: boolean; onClose: () => void; onOpen: (id: number) => void; onReview: (id: number) => void };
+export function LeadPanel({ id, version, act, offer, smtp, jobRunning, onClose, onOpen, onReview }: LeadPanelProps) {
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [failed, setFailed] = useState("");
   const [note, setNote] = useState("");
@@ -180,7 +185,7 @@ export function LeadPanel({ id, version, act, offer, onClose, onOpen, onReview }
       {lead.stage === "review" && <Button look="lamp" className="mt-4" onClick={() => onReview(id)}>Open in review</Button>}
 
       <div className="mt-8">
-        {lead.packet && (lead.stage === "packet" || sent) && <Packet key={lead.stage} lead={lead} act={act} />}
+        {lead.packet && (lead.stage === "packet" || sent) && <Packet key={lead.stage} lead={lead} act={act} smtp={smtp} jobRunning={jobRunning} />}
         {sent && <Reply lead={lead} act={act} />}
         {(lead.stage === "talks" || lead.stage === "won") && <Delivery key={lead.stage} lead={lead} act={act} offer={offer} />}
 

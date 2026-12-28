@@ -328,7 +328,8 @@ def need_sent(row: sqlite3.Row) -> None:
         raise ActionError(f"#{row['id']} has not been logged as sent.")
 
 
-def log_sent(c: sqlite3.Connection, lead_id: int, channel: str | None = None) -> str:
+def log_sent(c: sqlite3.Connection, lead_id: int, channel: str | None = None,
+             message_id: str | None = None) -> str:
     row = get_lead(c, lead_id)
     if row["status"] != "approved":
         raise ActionError(f"#{lead_id} is not approved and waiting to be sent.")
@@ -338,8 +339,11 @@ def log_sent(c: sqlite3.Connection, lead_id: int, channel: str | None = None) ->
     channel = one_of(channel or best_channel(row), CHANNELS, "Channel")
     if not row["email" if channel == "email" else "phone"]:
         raise ActionError(f"There is no {'email' if channel == 'email' else 'phone number'} for this agent.")
-    update(c, lead_id, status="sent", sent_at=db.now(), followups=0,
-           next_follow_at=in_days(FOLLOW_AFTER_DAYS))
+    fields = {"status": "sent", "sent_at": db.now(), "followups": 0,
+              "next_follow_at": in_days(FOLLOW_AFTER_DAYS), "error": None}
+    if message_id:
+        fields["message_id"] = message_id
+    update(c, lead_id, **fields)
     db.add_event(c, lead_id, "sent", channel)
     c.commit()
     return f"Logged as sent by {channel}. Follow up in {FOLLOW_AFTER_DAYS} days."

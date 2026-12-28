@@ -103,17 +103,45 @@ function nextStep(state: State, count: (view: View) => number): { text: string; 
   return { text: "Nothing is waiting on you. Run the pipeline to find new listings.", label: "Run everything", go: "all-jobs" };
 }
 
+function MailForm({ mail, act }: { mail: State["mail"]; act: Act }) {
+  const [form, setForm] = useState({ address: "", password: "", host: "smtp.gmail.com" });
+  const [busy, setBusy] = useState(false);
+  const bind = (key: keyof typeof form) => ({ value: form[key], onChange: (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value }) });
+  return (
+    <section className="mt-7 border-t border-line pt-5">
+      <h3 className="mb-2 text-lg">Send from your mailbox</h3>
+      {mail.address ? (
+        <><p>Connected as {mail.address}. {mail.today} of {mail.cap} emails sent in the last 24 hours.</p><Button look="line" className="mt-3" onClick={() => act("/api/mail/off")}>Disconnect</Button></>
+      ) : (
+        <form className="grid gap-4" onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          if (await act("/api/mail", form)) setForm({ ...form, password: "" });
+          setBusy(false);
+        }}>
+          <p>For Gmail, turn on 2-Step Verification, then <a className="font-semibold underline underline-offset-3" href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">create an app password</a> and paste it here. It is saved only on this computer.</p>
+          <Input label="Email address" type="email" autoComplete="email" required {...bind("address")} />
+          <Input label="App password" type="password" autoComplete="off" required {...bind("password")} />
+          <Input label="Mail server" autoComplete="off" hint="Leave this for Gmail and Google Workspace" {...bind("host")} />
+          <Button type="submit" className="justify-self-start" disabled={busy}>{busy ? "Checking the login" : "Connect email"}</Button>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function SenderPanel({ state, act, onClose }: { state: State; act: Act; onClose: () => void }) {
   const [name, setName] = useState(state.sender.name);
   const [address, setAddress] = useState(state.sender.address);
   return (
-    <Panel open onClose={onClose} title="Sender details">
+    <Panel open onClose={onClose} title="Sender and email">
       <form className="grid gap-4" onSubmit={async (e) => { e.preventDefault(); if (await act("/api/sender", { name, address })) onClose(); }}>
         <p>These go at the end of every message. US law requires a mailing address on commercial email; a PO box is fine.</p>
         <Input label="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
         <Input label="Mailing address" autoComplete="street-address" value={address} onChange={(e) => setAddress(e.target.value)} />
         <Button type="submit" className="justify-self-start">Save sender</Button>
       </form>
+      <MailForm mail={state.mail} act={act} />
     </Panel>
   );
 }
@@ -250,8 +278,8 @@ export function App() {
       </main>
 
       {desk?.kind === "review" && <ReviewDesk leads={state.leads} rendering={state.rendering} start={desk.id} version={version} act={act} onClose={() => work(null)} onDetails={show} />}
-      {desk?.kind === "send" && <SendQueue leads={lists.packets} version={version} act={act} onClose={() => work(null)} onDetails={show} onSender={() => setSender(true)} />}
-      {open !== null && <LeadPanel id={open} version={version} act={act} offer={state.offer} onReview={(id) => work({ kind: "review", id })} onClose={() => show(null)} onOpen={show} />}
+      {desk?.kind === "send" && <SendQueue leads={lists.packets} mail={state.mail} version={version} act={act} smtp={state.smtp} jobRunning={job.running} onClose={() => work(null)} onDetails={show} onSender={() => setSender(true)} />}
+      {open !== null && <LeadPanel mail={state.mail} id={open} version={version} act={act} offer={state.offer} smtp={state.smtp} jobRunning={job.running} onReview={(id) => work({ kind: "review", id })} onClose={() => show(null)} onOpen={show} />}
       {sender && <SenderPanel state={state} act={act} onClose={() => setSender(false)} />}
     </>
   );

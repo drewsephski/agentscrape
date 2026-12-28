@@ -493,6 +493,12 @@ def persist(conn: sqlite3.Connection, record: dict[str, Any], previous: sqlite3.
                 fields.pop(name, None)
         if previous["phone"]:
             fields.pop("contact_source", None)
+        # A new MLS number is a new listing. The previous agent's identity cannot follow it.
+        if str(previous["mls_id"] or "") != str(fields.get("mls_id") or ""):
+            fields.update(
+                agent=None, broker=None, email=None, phone=None, office_phone=None,
+                contact_source=None, contact_url=None, contact_ok=0, contact_checked_at=None,
+            )
         # New photos deserve another look at a home that had nothing to stage.
         if previous["status"] == "skip" and previous["photos"] != fields["photos"]:
             fields.update(status="new", vision_json=None, triage_json=None, vision_attempts=0)

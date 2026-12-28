@@ -17,8 +17,8 @@ function Step({ done, title, note, children }: { done: boolean; title: string; n
   );
 }
 
-type QueueProps = { leads: Lead[]; version: number; act: Act; onClose: () => void; onDetails: (id: number) => void; onSender: () => void };
-export function SendQueue({ leads, version, act, onClose, onDetails, onSender }: QueueProps) {
+type QueueProps = { leads: Lead[]; version: number; act: Act; smtp: boolean; jobRunning: boolean; onClose: () => void; onDetails: (id: number) => void; onSender: () => void };
+export function SendQueue({ leads, version, act, smtp, jobRunning, onClose, onDetails, onSender }: QueueProps) {
   const ids = leads.map((l) => l.id);
   const [current, setCurrent] = useState<number | null>(null);
   const [detail, setDetail] = useState<LeadDetail | null>(null);
@@ -73,6 +73,13 @@ export function SendQueue({ leads, version, act, onClose, onDetails, onSender }:
     if (await act(`/api/leads/${id}/sent`, { channel })) { setSent(sent + 1); setCurrent(next); }
     setBusy(false);
   };
+  const sendNow = async () => {
+    if (!canSend || id === null || jobRunning) return;
+    const next = step(ids, id, 1);
+    setBusy(true);
+    if (await act(`/api/leads/${id}/send`)) { setSent(sent + 1); setCurrent(next); }
+    setBusy(false);
+  };
   useKeys({ c: () => void copyBody(), o: () => void openFolder(), s: () => void logSent(), ArrowRight: () => go(1), ArrowLeft: () => go(-1) });
 
   if (!lead) {
@@ -112,6 +119,7 @@ export function SendQueue({ leads, version, act, onClose, onDetails, onSender }:
             </Step>
             <Step done={false} title="Send it yourself, then log it" note="Logging schedules the follow-up and opens the next packet.">
               {lead.email && lead.phone && <Select label="Sent by" hideLabel value={channel} onChange={setPicked} className="w-28" options={[{ value: "email", label: "Email" }, { value: "text", label: "Text" }]} />}
+              {smtp && channel === "email" && <Button disabled={!canSend || jobRunning} onClick={sendNow}>Send</Button>}
               <Button look="lamp" disabled={!canSend} onClick={logSent}>Log as sent <Key>S</Key></Button>
             </Step>
           </ol>

@@ -10,9 +10,15 @@ market" and "excluded" are separate columns, so a lead never loses its place.
 from __future__ import annotations
 
 import datetime as dt
+import random
 import sqlite3
+import time
+from collections.abc import Callable
+from typing import TypeVar
 
 import config
+
+T = TypeVar("T")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS targets(
@@ -34,6 +40,11 @@ CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY, target_id INTEGER NOT NULL, at TEXT NOT NULL,
   kind TEXT NOT NULL, channel TEXT, detail TEXT);
 CREATE INDEX IF NOT EXISTS events_target ON events(target_id, kind);
+
+-- Emails sent from the app, so follow-ups land in the same thread.
+CREATE TABLE IF NOT EXISTS mails(
+  id INTEGER PRIMARY KEY, target_id INTEGER NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL,
+  recipient TEXT, subject TEXT, message_id TEXT);
 
 -- Sender identity, edited in the app or with outreach.py sender.
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
@@ -110,6 +121,7 @@ NEW_COLUMNS: tuple[tuple[str, str], ...] = (
     ("proof_ok_at", "TEXT"),
     # outreach
     ("next_follow_at", "TEXT"),
+    ("message_id", "TEXT"),
 )
 
 
@@ -143,12 +155,28 @@ def add_event(
     )
 
 
+def write_retry(work: Callable[[], T], attempts: int = 5) -> T:
+    """Run ``work``, retrying SQLite locked errors with jittered backoff."""
+    last: sqlite3.OperationalError | None = None
+    for attempt in range(attempts):
+        try:
+            return work()
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower():
+                raise
+            last = exc
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(0.2 + random.uniform(0.0, 0.2))
+    raise last  # pragma: no cover
+
+
 def conn() -> sqlite3.Connection:
-    """Open the pipeline database with WAL and a 5s busy timeout."""
-    c = sqlite3.connect(config.DB, timeout=5)
+    """Open the pipeline database with WAL and a 15s busy timeout."""
+    c = sqlite3.connect(config.DB, timeout=15)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA journal_mode=WAL")
-    c.execute("PRAGMA busy_timeout=5000")
+    c.execute("PRAGMA busy_timeout=15000")
     c.executescript(SCHEMA)
     migrate(c)
     return c

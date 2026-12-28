@@ -59,6 +59,7 @@ let real: boolean | null = null; // null until we know whether there are real ph
 
 const showPair = (pair: Pair) => {
   proof.style.aspectRatio = String(pair.ratio);
+  proof.classList.add("real"); // These files carry their own printed label.
   $<HTMLImageElement>("#before").src = pair.before;
   $<HTMLImageElement>("#after").src = pair.after;
   range.value = "50";

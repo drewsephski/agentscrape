@@ -408,9 +408,10 @@ def skip_reused_photos(conn: sqlite3.Connection) -> int:
     }
     for r in rows:
         if r["id"] in reused and r["status"] == "ready":
-            conn.execute("UPDATE targets SET status='skip', error='photo reused on another listing' WHERE id=?",
-                         (r["id"],))
-    conn.commit()
+            db.write_retry(lambda row_id=r["id"]: conn.execute(
+                "UPDATE targets SET status='skip', error='photo reused on another listing' WHERE id=?",
+                (row_id,)))
+    db.write_retry(conn.commit)
     return len(reused)
 
 
@@ -457,30 +458,34 @@ def classify_listing(row: sqlite3.Row) -> dict[str, Any]:
 def write_result(conn: sqlite3.Connection, row: sqlite3.Row, result: dict[str, Any]) -> None:
     """Persist one listing's outcome."""
     cost = float(row_get(row, "vision_cost") or 0) + result["cost"]
-    if result["outcome"] == "failed":
-        conn.execute(
-            """UPDATE targets SET error=?, vision_cost=?,
-               vision_attempts=COALESCE(vision_attempts,0)+1 WHERE id=?""",
-            ("photos not fully checked; will retry", cost, row["id"]),
-        )
-    elif result["outcome"] == "skipped":
-        conn.execute(
-            """UPDATE targets SET status='skip', error=?, triage_json=?,
-               vision_model=?, vision_cost=? WHERE id=?""",
-            (result["reason"], json.dumps(result["triage"]), config.VISION_MODEL, cost, row["id"]),
-        )
-    else:
-        best = result["candidates"][0]
-        payload = best["payload"]
-        conn.execute(
-            """UPDATE targets SET status='ready', room=?, light=?, tier=?, stage_photo=?, photo_hash=?,
-               vision_json=?, candidates_json=?, triage_json=?, vision_model=?, vision_cost=?,
-               stage_attempts=0, error=NULL WHERE id=?""",
-            (payload["room"], payload["light"], tier_for(row["price"]), best["url"], photo_hash(best["url"]),
-             json.dumps(payload), json.dumps(result["candidates"]), json.dumps(result["triage"]),
-             config.VISION_MODEL, cost, row["id"]),
-        )
-    conn.commit()
+
+    def go() -> None:
+        if result["outcome"] == "failed":
+            conn.execute(
+                """UPDATE targets SET error=?, vision_cost=?,
+                   vision_attempts=COALESCE(vision_attempts,0)+1 WHERE id=?""",
+                ("photos not fully checked; will retry", cost, row["id"]),
+            )
+        elif result["outcome"] == "skipped":
+            conn.execute(
+                """UPDATE targets SET status='skip', error=?, triage_json=?,
+                   vision_model=?, vision_cost=? WHERE id=?""",
+                (result["reason"], json.dumps(result["triage"]), config.VISION_MODEL, cost, row["id"]),
+            )
+        else:
+            best = result["candidates"][0]
+            payload = best["payload"]
+            conn.execute(
+                """UPDATE targets SET status='ready', room=?, light=?, tier=?, stage_photo=?, photo_hash=?,
+                   vision_json=?, candidates_json=?, triage_json=?, vision_model=?, vision_cost=?,
+                   stage_attempts=0, error=NULL WHERE id=?""",
+                (payload["room"], payload["light"], tier_for(row["price"]), best["url"], photo_hash(best["url"]),
+                 json.dumps(payload), json.dumps(result["candidates"]), json.dumps(result["triage"]),
+                 config.VISION_MODEL, cost, row["id"]),
+            )
+        conn.commit()
+
+    db.write_retry(go)
 
 
 def process_row(row: sqlite3.Row, dry_run: bool, stop: threading.Event) -> dict[str, Any]:
@@ -500,11 +505,15 @@ def process_row(row: sqlite3.Row, dry_run: bool, stop: threading.Event) -> dict[
     except Exception as exc:
         if not dry_run:
             conn = thread_conn()
-            conn.execute(
-                "UPDATE targets SET error=?, vision_attempts=COALESCE(vision_attempts,0)+1 WHERE id=?",
-                (str(exc), row["id"]),
-            )
-            conn.commit()
+
+            def go() -> None:
+                conn.execute(
+                    "UPDATE targets SET error=?, vision_attempts=COALESCE(vision_attempts,0)+1 WHERE id=?",
+                    (str(exc), row["id"]),
+                )
+                conn.commit()
+
+            db.write_retry(go)
         return {**base, "outcome": "failed", "error": str(exc)}
     finally:
         close_thread_conn()

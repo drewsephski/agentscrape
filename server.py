@@ -28,9 +28,11 @@ import actions
 import config
 import db
 import looks
+import mailer
 import orclient
 import packet
 import proof
+import send
 import targeting
 
 DIST = config.ROOT / "web" / "dist"
@@ -200,11 +202,13 @@ def get_state() -> dict[str, Any]:
                 lead["held"] = "has another listing ahead of this one"
         run, day = orclient._spend()
         return {"leads": leads, "stages": actions.STAGES, "sender": who, "job": JOBS.state(),
+                "mail": mailer.state(c),
                 "rendering": JOBS.in_render(),
                 "report": actions.report(c),
                 "offer": {"image": config.PRICE_IMAGE, "package": config.PRICE_PACKAGE,
                           "images": config.PACKAGE_IMAGES},
-                "spend": {"day": round(day, 4), "cap": config.OR_SPEND_CAP, "budget": config.OR_RUN_BUDGET}}
+                "spend": {"day": round(day, 4), "cap": config.OR_SPEND_CAP, "budget": config.OR_RUN_BUDGET},
+                "smtp": send.smtp_ready()}
     finally:
         c.close()
 
@@ -294,6 +298,14 @@ def lead_action(lead_id: int, name: str, body: dict[str, Any]) -> str:
         return f"{message} {JOBS.render(lead_id)}" if ready else message
     if name == "recheck":
         return recheck(lead_id)
+    if name == "send":
+        if JOBS.state()["running"]:
+            raise actions.ActionError("Wait for the current run to finish.")
+        c = db.conn()
+        try:
+            return send.send_one(c, lead_id)
+        finally:
+            c.close()
     if name == "extra":
         numbers = [n for n in body.get("photos") or [] if isinstance(n, int)]
         if not numbers or len(numbers) > 10:
@@ -320,6 +332,7 @@ def lead_action(lead_id: int, name: str, body: dict[str, Any]) -> str:
         "proof": lambda c: actions.set_proof(c, lead_id, body.get("allowed") is True),
         "unapprove": lambda c: actions.unapprove(c, lead_id),
         "drop": lambda c: actions.drop(c, lead_id),
+        "send": lambda c: mailer.send(c, lead_id, text(body, "subject"), text(body, "body"), body.get("test") is True),
         "sent": lambda c: actions.log_sent(c, lead_id, channel),
         "follow": lambda c: actions.log_follow(c, lead_id, channel),
         "reply": lambda c: actions.log_reply(c, lead_id, text(body, "kind")),
@@ -448,6 +461,12 @@ class Handler(BaseHTTPRequestHandler):
                 message = actions.save_sender(c, text(body, "name"), text(body, "address"))
             finally:
                 c.close()
+        elif path == "/api/mail":
+            port = body.get("port")
+            message = mailer.connect(text(body, "address"), text(body, "password"), text(body, "host"),
+                                     port if isinstance(port, int) else 465)
+        elif path == "/api/mail/off":
+            message = mailer.disconnect()
         elif path == "/api/jobs":
             message = JOBS.start(text(body, "name"))
         elif path == "/api/jobs/stop":

@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Iterator
 
 import requests
-from PIL import Image, ImageStat
+from PIL import Image, ImageOps, ImageStat
 
 import check
 import config
@@ -51,6 +51,7 @@ REJECT_HINTS = {
 MAX_ATTEMPTS = 3
 TRIES_PER_RUN = 2
 DEFAULT_LIMIT = 12
+MAX_SHAPE_GAP = 0.01
 FALLBACK_RATIOS = (
     "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1",
     "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21",
@@ -158,6 +159,19 @@ def output_path(row_id: int, version: int) -> pathlib.Path:
     return pathlib.Path(config.OUT) / f"{row_id}_v{version}.jpg"
 
 
+def before_path(row_id: int, version: int) -> pathlib.Path:
+    """Return the before-image that belongs to one render version."""
+    return pathlib.Path(config.OUT) / f"{row_id}_before_v{version}.jpg"
+
+
+def write(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> None:
+    """Commit one statement, retrying if SQLite reports the database is locked."""
+    def go() -> None:
+        conn.execute(sql, params)
+        conn.commit()
+    db.write_retry(go)
+
+
 def load_vision(row: sqlite3.Row) -> dict[str, Any]:
     """Load the stored description of the photo being staged."""
     raw = row["vision_json"]
@@ -219,6 +233,17 @@ def ranked_aspect_ratios(image: Image.Image, model: str) -> list[str]:
     return ordered
 
 
+def pad_to(source: Image.Image, ratio: float) -> Image.Image:
+    """Extend a photo with its own mirrored edge until it has ``ratio``. The photo stays top left."""
+    w, h = source.size
+    full = (w, round(w / ratio)) if w / h > ratio else (round(h * ratio), h)
+    out = Image.new("RGB", full)
+    out.paste(ImageOps.flip(source), (0, h))
+    out.paste(ImageOps.mirror(source), (w, 0))
+    out.paste(source, (0, 0))
+    return out
+
+
 def generate_staged(
     prompt_text: str,
     photo: str,
@@ -261,8 +286,19 @@ def render_once(
 
     Returns the image and the model that made it.
     """
+    def render(name: str) -> tuple[Image.Image, str]:
+        # Models offer fixed shapes. Pad to the nearest one and trim after, so nothing is cropped.
+        target = parse_ratio(ranked_aspect_ratios(source, name)[0]) or source.width / source.height
+        shape = source.width / source.height
+        if abs(target - shape) / shape <= MAX_SHAPE_GAP:
+            return decode_image(generate_staged(text, photo, source, name, seed)), name
+        padded = pad_to(source, target)
+        image = decode_image(generate_staged(text, check.data_url(padded, 2048), padded, name, seed))
+        return image.crop((0, 0, round(image.width * source.width / padded.width),
+                           round(image.height * source.height / padded.height))), name
+
     try:
-        return decode_image(generate_staged(text, photo, source, model, seed)), model
+        return render(model)
     except orclient.SpendCapExceeded:
         raise
     except orclient.OpenRouterError as exc:
@@ -270,7 +306,7 @@ def render_once(
         if not spare or spare == model or exc.status == 401:
             raise
         log_line(f"{model} did not answer ({exc.status}); using {spare}")
-        return decode_image(generate_staged(text, photo, source, spare, seed)), spare
+        return render(spare)
 
 
 def fix_for(rows: list[dict[str, str]]) -> str:
@@ -335,12 +371,12 @@ def select_rows(conn: sqlite3.Connection, args: argparse.Namespace) -> list[sqli
 def mark_failure(conn: sqlite3.Connection, row_id: int, attempts: int, error: str) -> None:
     """Record a failed attempt. The third failure sets status='stage_failed'."""
     status = "stage_failed" if attempts >= MAX_ATTEMPTS else "ready"
-    conn.execute(
+    write(
+        conn,
         """UPDATE targets SET status=?, error=?, stage_attempts=?
            WHERE id=?""",
         (status, error, attempts, row_id),
     )
-    conn.commit()
 
 
 def pick_look(conn: sqlite3.Connection, row: sqlite3.Row, source: Image.Image, structure: dict[str, Any]) -> str:
@@ -351,9 +387,8 @@ def pick_look(conn: sqlite3.Connection, row: sqlite3.Row, source: Image.Image, s
             light = ImageStat.Stat(source.convert("L")).mean[0]
             avoid = row["look"] if row["reject_reason"] == "style" else None
             look = looks.choose(row["tier"], light, looks.recent(conn, row["id"]), row["id"], avoid)
-        conn.execute("UPDATE targets SET look=?, look_at=datetime('now'), look_want=NULL, structure_json=? WHERE id=?",
-                     (look, json.dumps(structure), row["id"]))
-        conn.commit()
+        write(conn, "UPDATE targets SET look=?, look_at=datetime('now'), look_want=NULL, structure_json=? WHERE id=?",
+              (look, json.dumps(structure), row["id"]))
         return look
 
 
@@ -385,8 +420,6 @@ def process_row(
         if not photo:
             raise ValueError("missing stage_photo; run vision.py --force --ids for this row")
         source = fetch_source(photo)
-        source_path = pathlib.Path(config.OUT) / f"{row['id']}_before.jpg"
-        source.save(source_path, quality=92)
         if row["vision_json"]:
             payload = load_vision(row)
         else:  # A person picked this photo, so nobody has described it yet.
@@ -394,9 +427,8 @@ def process_row(
             problem = error if payload is None else vision_stage.skip_reason(payload)
             if payload is None or problem:
                 raise ValueError(f"that photo cannot be staged: {problem}")
-            conn.execute("UPDATE targets SET vision_json=?, room=?, light=? WHERE id=?",
-                         (json.dumps(payload), payload["room"], payload["light"], row["id"]))
-            conn.commit()
+            write(conn, "UPDATE targets SET vision_json=?, room=?, light=? WHERE id=?",
+                  (json.dumps(payload), payload["room"], payload["light"], row["id"]))
         structure = targeting.loads(row["structure_json"], {})
         if structure.get("photo") != photo or not structure.get("items"):
             structure = {"photo": photo, **check.inventory(source)}
@@ -410,23 +442,24 @@ def process_row(
         for shot in stage_photo(payload, row["tier"], look, structure, photo, source, model, seed, fix, f"#{row['id']}"):
             cost += shot["cost"]
             version += 1
+            source_path = before_path(row["id"], version)
+            source.save(source_path, quality=92)
             path = output_path(row["id"], version)
             shot["image"].save(path, "JPEG", quality=94)
             flag, misses = check.flag(shot["rows"]), len(check.failures(shot["rows"]))
             if fewest is not None and misses > fewest:
-                conn.execute("UPDATE targets SET stage_cost=COALESCE(?,0)+?, render_version=? WHERE id=?",
-                             (row["stage_cost"], cost, version, row["id"]))
-                conn.commit()
+                write(conn, "UPDATE targets SET stage_cost=COALESCE(?,0)+?, render_version=? WHERE id=?",
+                      (row["stage_cost"], cost, version, row["id"]))
                 continue  # The retry came out worse, so the first render stays up for review.
             fewest = misses
-            conn.execute(
+            write(
+                conn,
                 """UPDATE targets SET status='staged', staged_path=?, source_path=?, stage_model=?,
                    stage_seed=?, stage_cost=COALESCE(?,0)+?, stage_attempts=?, render_version=?,
                    qc_flag=?, qc_json=?, error=NULL WHERE id=?""",
                 (str(path), str(source_path), shot["model"], shot["seed"], row["stage_cost"], cost,
                  attempts, version, flag, json.dumps(shot["rows"]), row["id"]),
             )
-            conn.commit()
             result.update(outcome="staged", path=str(path), qc_flag=flag, cost=cost)
         return result
     except orclient.SpendCapExceeded as exc:
@@ -480,11 +513,12 @@ def stage_extras(spec: str, model: str) -> None:
                 if fewest is None or misses <= fewest:
                     fewest, flag = misses, check.flag(shot["rows"])
                     shot["image"].save(after, "JPEG", quality=94)
-            conn.execute(
+            write(
+                conn,
                 """INSERT INTO extras(target_id, photo_url, room, before_path, staged_path, qc_flag, cost, created_at)
                    VALUES (?,?,?,?,?,?,?,?)""",
-                (row["id"], url, payload["room"], before, after, flag, cost, db.now()))
-            conn.commit()
+                (row["id"], url, payload["room"], before, after, flag, cost, db.now()),
+            )
             print(f"staged extra photo {number} ({payload['room']})" + (f", check: {flag}" if flag else ""))
     finally:
         conn.close()
