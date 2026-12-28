@@ -111,7 +111,7 @@ function MailForm({ mail, act }: { mail: State["mail"]; act: Act }) {
     <section className="mt-7 border-t border-line pt-5">
       <h3 className="mb-2 text-lg">Send from your mailbox</h3>
       {mail.address ? (
-        <><p>Connected as {mail.address}. {mail.today} of {mail.cap} emails sent in the last 24 hours.</p>{mail.saved && <Button look="line" className="mt-3" onClick={() => act("/api/mail/off")}>Disconnect</Button>}</>
+        <><p>Connected as {mail.address}. {mail.today} of {mail.cap} emails sent in the last 24 hours.</p><Button look="line" className="mt-3" onClick={() => act("/api/mail/off")}>Disconnect</Button></>
       ) : (
         <form className="grid gap-4" onSubmit={async (e) => {
           e.preventDefault();

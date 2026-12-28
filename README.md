@@ -23,11 +23,9 @@ A packet can only be logged as sent with a sender name and mailing address, a ve
 
 ## Sending email
 
-Open the sender button at the top right and connect a mailbox. Gmail needs 2-Step Verification and an [app password](https://myaccount.google.com/apppasswords). The login is saved in `.mail.json` on this computer and ignored by git. `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM` in `.env` work too.
+Open the sender button at the top right and connect a mailbox. Gmail needs 2-Step Verification and an [app password](https://myaccount.google.com/apppasswords). The login is saved in `.mail.json` on this computer and ignored by git.
 
 The app sends one email at a time, at most 20 in 24 hours (`MAIL_DAILY_CAP`). Replies arrive in your inbox, and you log them on the lead.
-
-`send.py` is different: it emails every ready packet in one run, up to `SEND_MAX_PER_RUN`. Use `--dry-run` or `--ids` with it.
 
 ## Staging and the check
 

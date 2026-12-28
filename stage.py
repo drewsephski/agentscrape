@@ -165,11 +165,9 @@ def before_path(row_id: int, version: int) -> pathlib.Path:
 
 
 def write(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> None:
-    """Commit one statement, retrying if SQLite reports the database is locked."""
-    def go() -> None:
-        conn.execute(sql, params)
-        conn.commit()
-    db.write_retry(go)
+    """Run one statement and commit it."""
+    conn.execute(sql, params)
+    conn.commit()
 
 
 def load_vision(row: sqlite3.Row) -> dict[str, Any]:

@@ -69,15 +69,6 @@ SENDER_NAME: str = os.getenv("SENDER_NAME", "").strip()
 # Commercial email in the US must carry a postal address.
 SENDER_ADDRESS: str = os.getenv("SENDER_ADDRESS", "").strip()
 
-# --- outbound email. Unset SMTP_HOST keeps the manual log-as-sent path. --------
-SMTP_HOST: str = os.getenv("SMTP_HOST", "").strip()
-SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USER: str = os.getenv("SMTP_USER", "").strip()
-SMTP_PASS: str = os.getenv("SMTP_PASS", "").strip()
-SMTP_FROM: str = os.getenv("SMTP_FROM", "").strip()
-SEND_MAX_PER_RUN: int = int(os.getenv("SEND_MAX_PER_RUN", "40"))
-SEND_DELAY_S: float = float(os.getenv("SEND_DELAY_S", "20"))
-
 # --- paths --------------------------------------------------------------------
 DB: str = os.getenv("DB", "outreach.db")
 OUT: str = os.getenv("OUT", "out")

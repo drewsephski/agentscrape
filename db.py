@@ -10,15 +10,9 @@ market" and "excluded" are separate columns, so a lead never loses its place.
 from __future__ import annotations
 
 import datetime as dt
-import random
 import sqlite3
-import time
-from collections.abc import Callable
-from typing import TypeVar
 
 import config
-
-T = TypeVar("T")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS targets(
@@ -121,7 +115,6 @@ NEW_COLUMNS: tuple[tuple[str, str], ...] = (
     ("proof_ok_at", "TEXT"),
     # outreach
     ("next_follow_at", "TEXT"),
-    ("message_id", "TEXT"),
 )
 
 
@@ -153,22 +146,6 @@ def add_event(
         "INSERT INTO events(target_id, at, kind, channel, detail) VALUES (?,?,?,?,?)",
         (target_id, now(), kind, channel, detail),
     )
-
-
-def write_retry(work: Callable[[], T], attempts: int = 5) -> T:
-    """Run ``work``, retrying SQLite locked errors with jittered backoff."""
-    last: sqlite3.OperationalError | None = None
-    for attempt in range(attempts):
-        try:
-            return work()
-        except sqlite3.OperationalError as exc:
-            if "locked" not in str(exc).lower():
-                raise
-            last = exc
-            if attempt + 1 == attempts:
-                raise
-            time.sleep(0.2 + random.uniform(0.0, 0.2))
-    raise last  # pragma: no cover
 
 
 def conn() -> sqlite3.Connection:

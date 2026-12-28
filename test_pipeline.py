@@ -4,16 +4,13 @@ import io
 import json
 import os
 import pathlib
-import smtplib
 import tempfile
 import threading
 import unittest
 from unittest import mock
 
 TMP = tempfile.TemporaryDirectory()
-os.environ.update(DB=f"{TMP.name}/t.db", OUT=f"{TMP.name}/out", SENDER_NAME="", SENDER_ADDRESS="",
-                  SEND_DELAY_S="0", SMTP_HOST="smtp.test", SMTP_PORT="587", SMTP_USER="u",
-                  SMTP_PASS="p", SMTP_FROM="Jo Seller <jo@movedin.test>")
+os.environ.update(DB=f"{TMP.name}/t.db", OUT=f"{TMP.name}/out", SENDER_NAME="", SENDER_ADDRESS="")
 
 from PIL import Image  # noqa: E402
 
@@ -27,7 +24,6 @@ import mailer  # noqa: E402
 import orclient  # noqa: E402
 import proof  # noqa: E402
 import stage  # noqa: E402
-import send  # noqa: E402
 import targeting  # noqa: E402
 
 PAGE = """<script id="__NEXT_DATA__" type="application/json">%s</script>"""
@@ -247,14 +243,21 @@ class Pipeline(unittest.TestCase):
                          property_id=99, status="ready")
         previous = actions.get_lead(self.c, lead)
         self.assertEqual(previous["contact_ok"], 1)
-        harvest.persist(self.c, {
-            "url": previous["url"], "property_id": 99, "mls_id": "222", "region_id": 1,
+        record = {
+            "url": previous["url"], "property_id": 99, "mls_id": "", "region_id": 1,
             "address": previous["address"], "city": "Town", "state": "AR", "zip": "72701",
             "price": 400000, "dom": 40, "property_type": "house", "beds": 3, "baths": 2,
             "sqft": 1400, "year_built": 1990, "new_construction": 0, "remarks": "",
             "photos": 8, "photos_json": "[]", "first_photo": "", "last_seen": db.now(),
             "gone_at": None, "source": "redfin",
-        }, previous)
+        }
+        harvest.persist(self.c, dict(record), previous)
+        self.assertEqual(actions.get_lead(self.c, lead)["agent"], previous["agent"])
+        self.c.execute("UPDATE targets SET mls_id='111', sent_at=? WHERE id=?", (db.now(), lead))
+        harvest.persist(self.c, {**record, "mls_id": "222"}, actions.get_lead(self.c, lead))
+        self.assertEqual(actions.get_lead(self.c, lead)["agent"], previous["agent"])
+        self.c.execute("UPDATE targets SET mls_id='111', sent_at=NULL WHERE id=?", (lead,))
+        harvest.persist(self.c, {**record, "mls_id": "222"}, actions.get_lead(self.c, lead))
         self.c.commit()
         targeting.rescore(self.c)
         row = actions.get_lead(self.c, lead)
@@ -274,10 +277,8 @@ class Pipeline(unittest.TestCase):
             conn = db.conn()
             try:
                 for _ in range(25):
-                    def go() -> None:
-                        conn.execute("UPDATE targets SET notes=COALESCE(notes,'') || 'x' WHERE id=?", (lead,))
-                        conn.commit()
-                    db.write_retry(go)
+                    conn.execute("UPDATE targets SET notes=COALESCE(notes,'') || 'x' WHERE id=?", (lead,))
+                    conn.commit()
             except BaseException as exc:
                 errors.append(exc)
             finally:
@@ -290,58 +291,6 @@ class Pipeline(unittest.TestCase):
             thread.join()
         self.assertEqual(errors, [])
         self.assertEqual(len(actions.get_lead(self.c, lead)["notes"] or ""), 50)
-
-    def test_smtp_send_logs_message_id_and_bounce_stays_approved(self):
-        actions.save_sender(self.c, "Jo Seller", "PO Box 1, Town, AR 72701")
-        lead = self.lead()
-        self.c.commit()
-        packet_dir = pathlib.Path(stage.config.OUT) / "packets"
-        packet_dir.mkdir(parents=True, exist_ok=True)
-
-        class FakeSMTP:
-            messages: list = []
-            refuse = False
-
-            def __init__(self, host, port, timeout=30):
-                self.host, self.port = host, port
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def starttls(self):
-                return None
-
-            def login(self, user, password):
-                return None
-
-            def send_message(self, message):
-                if FakeSMTP.refuse:
-                    raise smtplib.SMTPRecipientsRefused({message["To"]: (550, b"no")})
-                FakeSMTP.messages.append(message)
-
-        with mock.patch.object(send.smtplib, "SMTP", FakeSMTP):
-            FakeSMTP.messages, FakeSMTP.refuse = [], False
-            result = send.send_one(self.c, lead)
-            row = actions.get_lead(self.c, lead)
-            self.assertIn("Logged as sent", result)
-            self.assertEqual(row["status"], "sent")
-            self.assertIsNotNone(row["sent_at"])
-            self.assertTrue(row["message_id"])
-            self.assertEqual(FakeSMTP.messages[0]["Message-ID"], row["message_id"])
-
-            bounced = self.lead(address="2 Oak St", agent="Pat Kim", email="pat@acmerealty.com")
-            self.c.commit()
-            FakeSMTP.refuse = True
-            with self.assertRaises(actions.ActionError):
-                send.send_one(self.c, bounced)
-            stuck = actions.get_lead(self.c, bounced)
-            self.assertEqual(stuck["status"], "approved")
-            self.assertIsNone(stuck["sent_at"])
-            self.assertTrue(stuck["error"])
-
 
     def test_email_goes_once_with_image_address_and_opt_out(self):
         out: list = []

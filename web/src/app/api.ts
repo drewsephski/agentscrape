@@ -39,7 +39,7 @@ export type State = {
   job: { name: string | null; step: string | null; running: boolean; ok: boolean | null; cancelled: boolean; finished: number; lines: string[] };
   report: { sent: number; replied: number; positive: number; won: number; revenue: number; cost: number };
   offer: { image: number; package: number; images: number };
-  mail: { address: string | null; saved: boolean; today: number; cap: number };
+  mail: { address: string | null; today: number; cap: number };
   rendering: number[];
   spend: { day: number; cap: number; budget: number };
 };
