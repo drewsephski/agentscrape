@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "web/site/index.html"
+        ],
+        "createdAt": "2026-12-28T05:02:40.176Z",
+        "reason": "Claude decided: #before and #after get their src from web/src/site/main.ts in both the photo and drawn-room paths"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "web/site/index.html"
+        ],
+        "createdAt": "2026-12-28T05:02:40.201Z",
+        "reason": "Claude decided: site.css sets h2 at 40-112px against 19px body text; the scan reads the HTML without that stylesheet"
+      }
+    ]
+  }
+}
